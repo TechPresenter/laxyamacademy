@@ -34,7 +34,7 @@ export default function Home() {
   if (!data) {
     return (
       <>
-        <Hero hero={null} loading={loading} />
+        {/* No hero placeholder: the live homepage starts with the course slider (the hero is optional) */}
         <CourseGrid block={null} loading />
       </>
     );
@@ -45,7 +45,7 @@ export default function Home() {
     switch (key) {
       case 'hero': return <Hero hero={data.hero} categories={topCats} features={data.features?.items || []} />;
       case 'features': return <FeatureStrip features={data.features} overlap={prev === 'hero' && !!data.hero} />;
-      case 'courses': return <CourseGrid block={data.courses} />;
+      case 'courses': return <CourseGrid block={data.courses} h1={!data.hero ? data.intro?.h1 : null} />;
       case 'banners': return <PromoBanners items={data.banners} />;
       case 'categories': return <CategoryGrid block={data.categories} />;
       case 'why_choose': return <WhyChoose block={data.why_choose} />;
@@ -65,8 +65,8 @@ export default function Home() {
 
   return (
     <>
-      {/* The page needs one H1: the hero carries it; while the hero is switched off, a plain heading does */}
-      {!data.hero && <HomeIntro intro={data.intro} />}
+      {/* The page needs one H1: the hero carries it; while the hero is off, the course slider at the top carries it */}
+      {!data.hero && !data.courses && <HomeIntro intro={data.intro} />}
       {keys.map((key, i) => {
         const node = render(key, keys[i - 1]);
         if (!node) return null;
@@ -123,9 +123,10 @@ function FeatureStrip({ features, overlap }) {
 // ------------------------------------------------------------------
 // Courses: category tabs + sliding carousel (swipe / drag / arrows / page dots), then a link to the full grid
 // ------------------------------------------------------------------
-function CourseGrid({ block, loading }) {
+function CourseGrid({ block, loading, h1 = null }) {
   const items = block?.items || [];
   const [tab, setTab] = useState('all');
+  // Every category that has a course on the slider, biggest first
   const tabs = useMemo(() => {
     const seen = new Map();
     items.forEach((c) => {
@@ -135,7 +136,7 @@ function CourseGrid({ block, loading }) {
       row.n += 1;
       seen.set(cat.slug, row);
     });
-    return [...seen.values()].sort((a, b) => b.n - a.n).slice(0, 5);
+    return [...seen.values()].sort((a, b) => b.n - a.n);
   }, [items]);
   if (!loading && !items.length) return null;
 
@@ -143,35 +144,36 @@ function CourseGrid({ block, loading }) {
   const viewAll = tab === 'all' ? '/courses' : categoryPath(tab);
   const tabName = tabs.find((t) => t.slug === tab)?.name;
   const tabBar = tabs.length > 1 ? (
-    <div role="group" aria-label="Filter courses by exam" className="scrollbar-none -mx-4 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
+    <div role="group" aria-label="Filter courses by exam" className="scrollbar-none -mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0">
       {[{ slug: 'all', name: 'All courses', n: items.length }, ...tabs].map((t) => {
         const active = tab === t.slug;
         return (
           <button key={t.slug} type="button" aria-pressed={active} onClick={() => setTab(t.slug)}
-            className={'inline-flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition-all duration-200 ' + (active ? 'bg-navy text-white shadow-card-hover' : 'border border-line bg-white text-ink hover:border-primary hover:text-primary')}>
-            {t.slug !== 'all' && <span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: t.color || '#0B63F6' }} />}
+            className={'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-all duration-300 active:scale-95 '
+              + (active ? 'bg-navy text-white shadow-[0_8px_20px_-10px_rgb(8_38_77/0.9)]' : 'border border-line bg-white/90 text-ink hover:-translate-y-px hover:border-primary hover:text-primary')}>
+            {t.slug !== 'all' && <span aria-hidden="true" className="size-1.5 rounded-full" style={{ backgroundColor: t.color || '#0B63F6' }} />}
             {t.name}
-            <span className={'rounded-full px-1.5 text-[11px] tabular-nums ' + (active ? 'bg-white/20' : 'bg-surface text-muted')}>{t.n}</span>
+            <span className={'rounded-full px-1.5 text-[10px] tabular-nums ' + (active ? 'bg-white/20' : 'bg-surface text-muted')}>{t.n}</span>
           </button>
         );
       })}
     </div>
   ) : null;
+  const Title = h1 ? 'h1' : 'h2';
   return (
-    <section className="section-y">
-      <div className="container-x">
-        <SectionHeading eyebrow={<><Icon name="graduationCap" className="size-3.5" />Courses</>} title={block?.heading?.title || 'Popular courses'} subtitle={block?.heading?.subtitle}
-          action={<ViewAll to={viewAll}>View all courses</ViewAll>} />
+    <section className="relative overflow-hidden border-b border-line/60 bg-gradient-to-b from-primary-soft/70 via-white to-white py-5 sm:py-7">
+      <div aria-hidden="true" className="dot-grid-dark absolute inset-0 -z-0 opacity-40 [mask-image:linear-gradient(to_bottom,black,transparent_70%)]" />
+      <div className="container-x relative">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <Title className="min-w-0 font-display text-[17px] leading-tight font-extrabold tracking-tight text-navy sm:text-xl lg:text-[22px]">
+            {loading ? <span aria-hidden="true" className="skeleton block h-6 w-56 max-w-full rounded-lg sm:w-80" /> : (h1 || block?.heading?.title || 'Popular courses')}
+          </Title>
+          <Link to={viewAll} className="group inline-flex shrink-0 items-center gap-1 text-sm font-bold text-primary">
+            View all<Icon name="arrowRight" className="size-4 transition-transform group-hover:translate-x-0.5" />
+          </Link>
+        </div>
         <p className="sr-only" aria-live="polite">{loading ? '' : `${shown.length} ${shown.length === 1 ? 'course' : 'courses'}${tabName ? ` in ${tabName}` : ''}`}</p>
-        <CourseCarousel courses={shown} loading={loading} toolbar={tabBar} label={tabName ? `${tabName} courses` : 'Courses'} cardProps={{ showDescription: false }} />
-        {!loading && items.length > 0 && (
-          <div className="mt-6 flex justify-center">
-            <Link to={viewAll} className="btn-light group">
-              {tab === 'all' ? 'Browse all courses' : `All ${tabName} courses`}
-              <Icon name="arrowRight" className="size-4 transition-transform group-hover:translate-x-0.5" />
-            </Link>
-          </div>
-        )}
+        <CourseCarousel key={tab} variant="tile" autoplay={3500} courses={shown} loading={loading} toolbar={tabBar} label={tabName ? `${tabName} courses` : 'Courses'} />
       </div>
     </section>
   );

@@ -3,7 +3,9 @@
 // from the card currently in front, mouse drag on desktop, page dots, keys on the focused row, and edge fades while
 // more cards are hidden. Cards: about 1.15 per view on phones (the next card peeks in), then 2 / 3 / 4 from sm / lg / xl.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CourseCard, CourseCardSkeleton, Icon } from '../components.jsx';
+import { Link } from 'react-router-dom';
+import { CourseCard, CourseCardSkeleton, Icon, Skeleton, formatOfferDate } from '../components.jsx';
+import { formatPrice } from '../api.js';
 
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const behavior = () => (reducedMotion() ? 'auto' : 'smooth');
@@ -11,28 +13,33 @@ const behavior = () => (reducedMotion() ? 'auto' : 'smooth');
 /** Page geometry of the row: card step, cards per view, pages, which page is showing, whether either end is reached. */
 function measure(el) {
   const items = el ? el.children : [];
-  if (!el || items.length === 0) return { step: 0, perView: 1, pages: 1, page: 0, canPrev: false, canNext: false, max: 0 };
+  if (!el || items.length === 0) return { step: 0, perView: 1, pages: 1, page: 0, canPrev: false, canNext: false, max: 0, size: 1, pos: 0 };
   const step = items.length > 1 ? items[1].offsetLeft - items[0].offsetLeft : items[0].offsetWidth;
   const perView = Math.max(1, Math.floor((el.clientWidth + 8) / Math.max(1, step)));
   const pages = Math.max(1, Math.ceil(items.length / perView));
   const max = el.scrollWidth - el.clientWidth;
   const atEnd = el.scrollLeft >= max - 4;
   const page = atEnd ? pages - 1 : Math.min(pages - 1, Math.round(el.scrollLeft / Math.max(1, step * perView)));
-  return { step, perView, pages, page, canPrev: el.scrollLeft > 4, canNext: !atEnd, max };
+  // size / pos: visible share of the row and where it starts (0…1), for the progress bar
+  return { step, perView, pages, page, canPrev: el.scrollLeft > 4, canNext: !atEnd, max,
+    size: Math.min(1, el.clientWidth / Math.max(1, el.scrollWidth)), pos: el.scrollLeft / Math.max(1, el.scrollWidth) };
 }
 
 /**
  * courses: course objects for CourseCard; loading: show skeletons; toolbar: element shown left of the arrows
  * (e.g. category tabs); label: accessible name; fade: colour class of the edge fades (match the section background).
  */
-export default function CourseCarousel({ courses = [], loading = false, toolbar = null, label = 'Courses', fade = 'from-white', cardProps = {} }) {
+export default function CourseCarousel({ courses = [], loading = false, toolbar = null, label = 'Courses', fade = 'from-white', cardProps = {}, variant = 'card', autoplay = 0 }) {
+  const tile = variant === 'tile';
   const track = useRef(null);
   const drag = useRef(null);
   const snapTimer = useRef(0);
   const pending = useRef(null); // where a programmatic scroll is heading, so quick repeated clicks keep adding up
   const pendingTimer = useRef(0);
-  const [geo, setGeo] = useState({ pages: 1, page: 0, canPrev: false, canNext: false, perView: 1, step: 0 });
-  const list = loading ? Array.from({ length: 4 }, () => null) : courses;
+  const [geo, setGeo] = useState({ pages: 1, page: 0, canPrev: false, canNext: false, perView: 1, step: 0, size: 1, pos: 0 });
+  const list = loading ? Array.from({ length: tile ? 5 : 4 }, () => null) : courses;
+  const region = useRef(null);
+  const pausedUntil = useRef(0);
 
   const update = useCallback(() => setGeo(measure(track.current)), []);
 
@@ -152,11 +159,52 @@ export default function CourseCarousel({ courses = [], loading = false, toolbar 
     }
   };
 
+  // Autoplay (tiles): one card on every few seconds, back to the start after the last one. Pauses while the
+  // pointer or keyboard focus is on the slider, for a while after any touch / drag / wheel, in a background tab and
+  // while the slider is off screen; never runs for visitors who prefer reduced motion.
+  useEffect(() => {
+    const el = track.current;
+    const host = region.current;
+    if (!autoplay || loading || !el || !host || reducedMotion()) return undefined;
+    let hovered = false;
+    let visible = true;
+    const hold = () => { pausedUntil.current = Date.now() + 7000; };
+    const enter = () => { hovered = true; };
+    const leave = () => { hovered = false; };
+    host.addEventListener('mouseenter', enter);
+    host.addEventListener('mouseleave', leave);
+    host.addEventListener('focusin', enter);
+    host.addEventListener('focusout', leave);
+    host.addEventListener('pointerdown', hold);
+    host.addEventListener('touchstart', hold, { passive: true });
+    host.addEventListener('wheel', hold, { passive: true });
+    const io = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(([e]) => { visible = e.isIntersecting; }, { threshold: 0.4 }) : null;
+    io?.observe(host);
+    const id = setInterval(() => {
+      if (hovered || !visible || document.hidden || drag.current || Date.now() < pausedUntil.current) return;
+      const g = measure(el);
+      if (g.pages <= 1) return;
+      if (!g.canNext) scrollToLeft(0);
+      else scrollToLeft((Math.round(el.scrollLeft / Math.max(1, g.step)) + 1) * g.step);
+    }, autoplay);
+    return () => {
+      clearInterval(id);
+      io?.disconnect();
+      host.removeEventListener('mouseenter', enter);
+      host.removeEventListener('mouseleave', leave);
+      host.removeEventListener('focusin', enter);
+      host.removeEventListener('focusout', leave);
+      host.removeEventListener('pointerdown', hold);
+      host.removeEventListener('touchstart', hold);
+      host.removeEventListener('wheel', hold);
+    };
+  }, [autoplay, loading, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const showNav = !loading && geo.pages > 1;
   return (
-    <div role="region" aria-roledescription="carousel" aria-label={label}>
+    <div ref={region} role="region" aria-roledescription="carousel" aria-label={label}>
       {(toolbar || showNav) && (
-        <div className="mb-4 flex items-start justify-between gap-3">
+        <div className={(tile ? 'mb-3 ' : 'mb-4 ') + 'flex items-start justify-between gap-3'}>
           <div className="min-w-0 flex-1">{toolbar}</div>
           {showNav && (
             <div className="hidden shrink-0 items-center gap-2 sm:flex">
@@ -178,16 +226,19 @@ export default function CourseCarousel({ courses = [], loading = false, toolbar 
           onClickCapture={onClickCapture}
           onKeyDown={onKeyDown}
           onDragStart={(e) => e.preventDefault()}
-          className="scrollbar-none -mx-4 -mb-8 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto scroll-smooth px-4 pt-3 pb-12 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:-mx-3 sm:scroll-px-3 sm:gap-6 sm:px-3 motion-reduce:scroll-auto"
+          className={'scrollbar-none -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto scroll-smooth px-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:-mx-3 sm:scroll-px-3 sm:px-3 motion-reduce:scroll-auto '
+            + (tile ? '-mb-6 pt-2 pb-8 sm:gap-4' : '-mb-8 pt-3 pb-12 sm:gap-6')}
         >
           {list.map((c, i) => (
             <li
               key={c?.id ?? `s${i}`}
               aria-roledescription={c ? 'slide' : undefined}
               aria-label={c ? `${i + 1} of ${list.length}: ${c.title}` : undefined}
-              className="w-[85%] max-w-[340px] shrink-0 snap-start sm:w-[calc((100%-1.5rem)/2)] sm:max-w-none lg:w-[calc((100%-3rem)/3)] xl:w-[calc((100%-4.5rem)/4)]"
+              className={tile
+                ? 'w-[66%] max-w-[270px] shrink-0 snap-start sm:w-[calc((100%-2rem)/3)] sm:max-w-none lg:w-[calc((100%-3rem)/4)] xl:w-[calc((100%-4rem)/5)]'
+                : 'w-[85%] max-w-[340px] shrink-0 snap-start sm:w-[calc((100%-1.5rem)/2)] sm:max-w-none lg:w-[calc((100%-3rem)/3)] xl:w-[calc((100%-4.5rem)/4)]'}
             >
-              {c ? <CourseCard course={c} {...cardProps} /> : <CourseCardSkeleton />}
+              {tile ? (c ? <CourseTile course={c} index={i} /> : <TileSkeleton />) : (c ? <CourseCard course={c} {...cardProps} /> : <CourseCardSkeleton />)}
             </li>
           ))}
         </ul>
@@ -196,7 +247,18 @@ export default function CourseCarousel({ courses = [], loading = false, toolbar 
         <div aria-hidden="true" className={'pointer-events-none absolute top-0 bottom-4 -right-3 hidden w-10 bg-gradient-to-l to-transparent transition-opacity duration-300 sm:block ' + fade + (geo.canNext ? ' opacity-100' : ' opacity-0')} />
       </div>
 
-      {showNav && (
+      {showNav && tile && (
+        <div className="mt-2 flex items-center gap-3">
+          <ArrowButton dir="prev" small disabled={!geo.canPrev} onClick={() => move(-1)} className="sm:hidden" />
+          <div aria-hidden="true" className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-line/70">
+            <span className="absolute inset-y-0 rounded-full bg-gradient-to-r from-primary to-violet transition-[left,width] duration-500 ease-out"
+              style={{ left: `${geo.pos * 100}%`, width: `${Math.max(8, geo.size * 100)}%` }} />
+          </div>
+          <span className="shrink-0 text-xs font-bold text-muted tabular-nums">{Math.min(list.length, Math.round(geo.pos * list.length) + geo.perView)} / {list.length}</span>
+          <ArrowButton dir="next" small disabled={!geo.canNext} onClick={() => move(1)} className="sm:hidden" />
+        </div>
+      )}
+      {showNav && !tile && (
         <div className="mt-3 flex items-center justify-center gap-2">
           <ArrowButton dir="prev" small disabled={!geo.canPrev} onClick={() => move(-1)} className="sm:hidden" />
           {geo.pages <= 12 ? (
@@ -239,5 +301,78 @@ function ArrowButton({ dir, disabled, onClick, small = false, className = '' }) 
     >
       <Icon name={dir === 'prev' ? 'chevronLeft' : 'chevronRight'} className={small ? 'size-4' : 'size-5'} />
     </button>
+  );
+}
+
+/**
+ * Compact course tile for the homepage slider: the course poster, category, title, duration and price in a small
+ * rectangle. The whole tile links to the course page. It fades up into place (staggered by `index`) and on hover
+ * lifts, zooms the poster slightly and runs a light sweep across it.
+ */
+export function CourseTile({ course, index = 0 }) {
+  const color = course.category?.color || '#0B63F6';
+  const url = `/courses/${course.slug}`;
+  const off = !course.is_free && course.original_price > course.price ? Math.round((1 - course.price / course.original_price) * 100) : 0;
+  return (
+    <article
+      className="group relative flex h-full flex-col overflow-hidden rounded-2xl border border-line/80 bg-white shadow-card transition-[transform,box-shadow,border-color] duration-300 ease-out hover:-translate-y-1.5 hover:border-primary/30 hover:shadow-card-hover motion-safe:animate-fade-up"
+      style={{ animationDelay: `${Math.min(index, 7) * 70}ms` }}
+    >
+      <div className="relative aspect-[16/9] overflow-hidden bg-surface">
+        {course.thumbnail_url ? (
+          <img src={course.thumbnail_url} alt="" loading={index < 5 ? 'eager' : 'lazy'} decoding="async" width="640" height="360"
+            className="size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.06]" />
+        ) : (
+          <div className="grid size-full place-items-center text-white" style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 45%, #08264D))` }}>
+            <Icon name={course.category?.icon} className="size-10 opacity-80" />
+          </div>
+        )}
+        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-white/40 to-transparent opacity-0 transition-all duration-700 ease-out group-hover:left-[120%] group-hover:opacity-100" />
+        {off > 0 && <span className="absolute top-2 left-2 rounded-full bg-coral px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white shadow-md">{off}% OFF</span>}
+      </div>
+      <div className="flex flex-1 flex-col p-3">
+        {course.category?.name && (
+          <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-bold tracking-wider uppercase" style={{ color: `color-mix(in srgb, ${color} 72%, #08264D)` }}>
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+            <span className="truncate">{course.category.name}</span>
+          </span>
+        )}
+        <h3 className="mt-1 line-clamp-2 text-[14px] leading-snug font-bold text-navy">
+          {/* Stretched link: the whole tile opens the course */}
+          <Link to={url} className="outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-primary">{course.title}</Link>
+        </h3>
+        {course.duration && <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-muted"><Icon name="clock" className="size-3" />{course.duration}</p>}
+        <div className="mt-auto flex items-center justify-between gap-2 pt-2.5">
+          <span className="min-w-0">
+            {course.is_free ? (
+              <span className="font-display text-[15px] font-extrabold text-emerald-600">Free</span>
+            ) : (
+              <span className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="font-display text-[15px] font-extrabold text-navy">{formatPrice(course.price)}</span>
+                {course.original_price > course.price && <s className="text-[11px] text-muted">{formatPrice(course.original_price)}</s>}
+              </span>
+            )}
+            {course.offer_ends_at && <span className="block text-[10px] font-semibold text-coral">Till {formatOfferDate(course.offer_ends_at)}</span>}
+          </span>
+          <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-primary-soft text-primary transition-all duration-300 group-hover:bg-primary group-hover:text-white group-hover:shadow-[0_6px_16px_-6px_rgb(11_99_246/0.8)]">
+            <Icon name="arrowRight" className="size-4 transition-transform duration-300 group-hover:translate-x-0.5" />
+          </span>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function TileSkeleton() {
+  return (
+    <div className="overflow-hidden rounded-2xl border border-line bg-white" aria-hidden="true">
+      <Skeleton className="aspect-[16/9]" rounded="rounded-none" />
+      <div className="space-y-2 p-3">
+        <Skeleton className="h-2.5 w-1/3" />
+        <Skeleton className="h-3.5 w-4/5" />
+        <Skeleton className="h-3 w-1/4" />
+        <div className="flex items-center justify-between pt-1"><Skeleton className="h-4 w-16" /><Skeleton className="size-8" rounded="rounded-full" /></div>
+      </div>
+    </div>
   );
 }
