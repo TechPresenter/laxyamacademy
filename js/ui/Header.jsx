@@ -450,7 +450,8 @@ function UserMenu({ user, menu }) {
           {unread > 0 && <span className="absolute -top-1 -right-1 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-5 font-bold text-white ring-2 ring-white">{unread > 99 ? '99+' : unread}</span>}
         </Link>
       )}
-      <div {...menu.rootProps} className="relative">
+      {/* Name, email and photo are masked in session recordings (Microsoft Clarity) */}
+      <div {...menu.rootProps} className="relative" data-clarity-mask="True">
         <button type="button" {...menu.triggerProps} aria-label={`Account menu for ${user.name}`}
           className={'relative flex items-center gap-2 rounded-full border bg-white p-0.5 transition-colors sm:py-1 sm:pr-3 sm:pl-1 ' + (menu.open ? 'border-primary' : 'border-line hover:border-primary')}>
           <Avatar user={user} className="size-9 sm:size-8" />

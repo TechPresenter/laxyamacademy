@@ -10,6 +10,9 @@ import { API_BASE, captureAttribution } from './api.js';
 import { useAuth } from './auth.jsx';
 import { Icon, Logo, useSite } from './components.jsx';
 import { captureReferral } from './referral.js';
+
+/** Signed-in areas (same list as includes/seo.php SEO_PRIVATE_RE): session-recording tools mask their content. */
+const PRIVATE_AREA = /^\/(dashboard|learn|checkout|payment|enrolled|login|register|forgot-password|reset-password|verify-email|mock-tests\/[^/]+\/(attempt|result))(\/|$)/;
 import Footer from './ui/Footer.jsx';
 import { Header, TopBar } from './ui/Header.jsx';
 import { MobileDrawer } from './ui/MobileNav.jsx';
@@ -171,7 +174,8 @@ export function Layout() {
       <Tracker />
       {!examRoom && data?.header?.show_top_bar !== false && <TopBar />}
       {!examRoom && <Header onSearch={() => setSearch(true)} onMenu={() => setDrawer(true)} menuOpen={drawer} />}
-      <main id="main" className="flex-1"><Outlet /></main>
+      {/* Account, checkout and lesson pages show personal data: Microsoft Clarity (GTM) records them with all text masked */}
+      <main id="main" className="flex-1" data-clarity-mask={PRIVATE_AREA.test(pathname) ? 'True' : undefined}><Outlet /></main>
       {!examRoom && <Footer />}
       {!examRoom && !PURCHASE_FLOW.test(pathname) && <FloatingActions />}
       {!examRoom && <Popups />}

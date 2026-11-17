@@ -111,7 +111,7 @@ export function MobileDrawer({ onClose, onSearch }) {
           <div className="relative overflow-hidden rounded-2xl bg-navy-mesh p-4 text-white">
             <div aria-hidden="true" className="dot-grid absolute inset-0 opacity-40" />
             {user ? (
-              <div className="relative">
+              <div className="relative" data-clarity-mask="True">
                 <div className="flex items-center gap-3">
                   <Avatar user={user} className="size-12 ring-2 ring-white/40" />
                   <div className="min-w-0">
