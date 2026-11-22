@@ -118,6 +118,7 @@ function admin_menu(): array
         ]],
         ['enquiries', 'Leads', 'inbox', [
             ['All Enquiries', 'enquiries.php', 'enquiries.view', 'inbox'],
+            ['Admission Forms', 'enquiries.php?source=admission_form', 'enquiries.view', 'clipboard'],
             ['New Leads', 'enquiries.php?status=new', 'enquiries.view', 'sparkles'],
             ['Follow-ups', 'enquiries.php?status=follow_up', 'enquiries.view', 'clock'],
             ['My Leads', 'enquiries.php?assigned=' . $me, 'enquiries.view', 'user'],

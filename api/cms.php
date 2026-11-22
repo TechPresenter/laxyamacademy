@@ -285,7 +285,7 @@ function home_data(): array
         'features' => $b['features'] ?? null,
         'courses' => $on('courses') ? [
             'heading' => $b['courses'],
-            'items' => fetch_course_cards('1=1', [], 'c.is_featured DESC, c.sort_order, c.id', 8),
+            'items' => fetch_course_cards('1=1', [], 'c.is_featured DESC, c.sort_order, c.id', 24), // every published course (homepage slider)
         ] : null,
         // Top-level exam categories only; count = published courses incl. subcategories
         'categories' => $on('categories') ? [

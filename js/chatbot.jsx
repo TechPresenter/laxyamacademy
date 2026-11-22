@@ -383,7 +383,7 @@ export default function ChatAssistant() {
 
       {/* Panel */}
       {mounted && (
-        <section role="dialog" aria-label={cfg.name} aria-modal="false" onKeyDown={(e) => e.key === 'Escape' && hide()}
+        <section data-clarity-mask="True" role="dialog" aria-label={cfg.name} aria-modal="false" onKeyDown={(e) => e.key === 'Escape' && hide()}
           className={'fixed inset-x-0 bottom-0 z-[55] flex h-[min(86dvh,640px)] origin-bottom flex-col overflow-hidden rounded-t-3xl bg-surface shadow-[0_-18px_60px_-20px_rgba(8,38,77,.55)] transition-[opacity,transform,visibility] duration-300 ease-out sm:inset-x-auto sm:bottom-5 sm:left-5 sm:h-[min(600px,calc(100dvh-40px))] sm:w-[384px] sm:origin-bottom-left sm:rounded-3xl sm:shadow-[0_28px_70px_-24px_rgba(8,38,77,.6)] sm:ring-1 sm:ring-navy/10 '
             + (open ? 'visible translate-y-0 scale-100 opacity-100' : 'invisible translate-y-6 scale-95 opacity-0')}>
           {/* Header */}

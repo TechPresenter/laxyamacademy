@@ -450,7 +450,8 @@ function UserMenu({ user, menu }) {
           {unread > 0 && <span className="absolute -top-1 -right-1 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-5 font-bold text-white ring-2 ring-white">{unread > 99 ? '99+' : unread}</span>}
         </Link>
       )}
-      <div {...menu.rootProps} className="relative">
+      {/* Name, email and photo are masked in session recordings (Microsoft Clarity) */}
+      <div {...menu.rootProps} className="relative" data-clarity-mask="True">
         <button type="button" {...menu.triggerProps} aria-label={`Account menu for ${user.name}`}
           className={'relative flex items-center gap-2 rounded-full border bg-white p-0.5 transition-colors sm:py-1 sm:pr-3 sm:pl-1 ' + (menu.open ? 'border-primary' : 'border-line hover:border-primary')}>
           <Avatar user={user} className="size-9 sm:size-8" />
@@ -503,7 +504,7 @@ function Helpline({ site }) {
   const label = site.helpline_label || 'Helpline';
   return (
     <a href={tel(site.phone)} title={`${label}: ${site.phone}`} aria-label={`Call ${label} ${site.phone}`}
-      className="group hidden items-center gap-2.5 rounded-full p-0.5 transition-colors hover:bg-emerald-50 xl:flex 2xl:pr-3">
+      className="group hidden items-center gap-2.5 rounded-full p-0.5 transition-colors hover:bg-emerald-50 2xl:flex 2xl:pr-3">
       <span className="relative grid size-10 place-items-center rounded-full bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100 transition-colors group-hover:bg-emerald-500 group-hover:text-white">
         <Icon name="phoneCall" className="size-[18px]" />
         <span aria-hidden="true" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-white" />
@@ -513,6 +514,23 @@ function Helpline({ site }) {
         <span className="text-sm font-bold whitespace-nowrap text-navy">{site.phone}</span>
       </span>
     </a>
+  );
+}
+
+// ------------------------------------------------------------------
+// "Admission Open" button → the /admission form (on every screen size)
+// ------------------------------------------------------------------
+export function AdmissionLink({ onClick, className = '' }) {
+  return (
+    <Link to="/admission" onClick={onClick} data-track="apply_click" data-track-label="Header admission"
+      className={'group relative inline-flex h-10 shrink-0 items-center gap-1.5 overflow-hidden rounded-full bg-gradient-to-r from-coral via-[#ff6a3d] to-gold px-3 text-[12px] font-extrabold tracking-wide text-white shadow-[0_10px_22px_-10px_rgb(240_78_35/0.85)] ring-1 ring-white/30 transition-all duration-200 ring-inset hover:-translate-y-0.5 hover:shadow-[0_14px_26px_-10px_rgb(240_78_35/0.95)] sm:gap-2 sm:px-4 sm:text-[13px] xl:px-3.5 2xl:px-4 ' + className}>
+      <span aria-hidden="true" className="relative flex size-1.5 sm:size-2">
+        <span className="absolute inline-flex size-full rounded-full bg-white opacity-75 motion-safe:animate-ping" />
+        <span className="relative inline-flex size-full rounded-full bg-white" />
+      </span>
+      <span className="relative">Admission<span className="hidden 2xl:inline"> Open</span><span className="sr-only"> form</span></span>
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 -left-10 w-8 -skew-x-12 bg-white/40 blur-[2px] motion-safe:animate-[admission-shine_3.4s_ease-in-out_infinite]" />
+    </Link>
   );
 }
 
@@ -538,22 +556,28 @@ export function Header({ onSearch, onMenu, menuOpen }) {
   return (
     <header className={'sticky top-0 z-40 border-b bg-white/90 backdrop-blur-xl transition-shadow duration-300 print:hidden ' + (scrolled ? 'border-line/80 shadow-[0_10px_30px_-14px_rgb(16_42_84/0.22)]' : 'border-line/60')}>
       <div className="mx-auto flex h-16 w-full max-w-[1440px] items-center 2xl:max-w-[1600px] gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8 xl:h-[72px]">
-        <Link to="/" aria-label="Laxyam Academy home" onClick={menus.close} className="shrink-0 rounded-lg"><Logo size="sm" /></Link>
+        {/* The logo may shrink a little on very narrow phones (320px) so the Admission button, account and menu still fit */}
+        <Link to="/" aria-label="Laxyam Academy home" onClick={menus.close} className="min-w-0 shrink rounded-lg sm:shrink-0"><Logo size="sm" className="max-w-full object-contain object-left" /></Link>
         <DesktopNav nav={nav} data={data} menus={menus} />
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           {highlights.length > 0 && <HighlightsMenu items={highlights} menu={menus.bind('highlights')} />}
+          {/* On phones search lives in the menu drawer, which leaves room for the Admission button */}
           {hdr.show_search !== false && (
             <button type="button" onClick={onSearch} aria-label="Search courses, tests, jobs and more" title="Search (Ctrl + K)"
-              className="grid size-10 place-items-center rounded-full border border-line bg-white text-navy transition-all hover:border-primary hover:text-primary hover:shadow-card">
+              className="hidden size-10 place-items-center sm:grid rounded-full border border-line bg-white text-navy transition-all hover:border-primary hover:text-primary hover:shadow-card">
               <Icon name="search" className="size-[18px]" />
             </button>
           )}
           {site.phone && hdr.show_helpline !== false && <Helpline site={site} />}
           {hdr.cta_label && hdr.cta_url && <SmartLink to={hdr.cta_url} className="btn-gold btn-sm hidden h-10 px-4 text-[13px] lg:inline-flex">{hdr.cta_label}</SmartLink>}
+          <AdmissionLink onClick={menus.close} />
+
           {user ? <UserMenu user={user} menu={menus.bind('account')} /> : (
             <>
-              <Link to="/login" className="btn-outline btn-sm hidden h-10 px-4 text-[13px] sm:inline-flex">Login</Link>
-              <Link to="/register" className="btn-primary btn-sm hidden h-10 px-4 text-[13px] sm:inline-flex">Sign Up</Link>
+              {/* Slightly narrower on laptop widths so the Admission button and the whole menu fit on one line
+                  (the top bar already shows the phone number, so the call icon waits for 2xl screens) */}
+              <Link to="/login" className="btn-outline btn-sm hidden h-10 px-4 text-[13px] sm:inline-flex xl:px-3 2xl:px-4">Login</Link>
+              <Link to="/register" className="btn-primary btn-sm hidden h-10 px-4 text-[13px] sm:inline-flex xl:px-3 2xl:px-4">Sign Up</Link>
             </>
           )}
           <button type="button" onClick={onMenu} aria-label="Open menu" aria-expanded={!!menuOpen} aria-controls="mobile-drawer"

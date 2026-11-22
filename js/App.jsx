@@ -71,6 +71,7 @@ const BlogDetails = page(() => import('../pages/BlogDetails.jsx'));
 const About = page(() => import('../pages/About.jsx'));
 const Policy = page(() => import('../pages/Policy.jsx'));
 const Contact = page(() => import('../pages/Contact.jsx'));
+const Admission = page(() => import('../pages/Admission.jsx'));
 const Jobs = page(() => import('../pages/Jobs.jsx'));
 const JobDetails = page(() => import('../pages/JobDetails.jsx'));
 const Enrolled = page(() => import('../pages/Enrolled.jsx'));
@@ -131,6 +132,7 @@ export default function App() {
                 <Route path="blog/:slug" element={<BlogDetails />} />
                 <Route path="about" element={<About />} />
                 <Route path="contact" element={<Contact />} />
+                <Route path="admission" element={<Admission />} />
                 <Route path="privacy-policy" element={<Policy pageKey="privacy" />} />
                 <Route path="terms" element={<Policy pageKey="terms" />} />
                 <Route path="refund-policy" element={<Policy pageKey="refund" />} />

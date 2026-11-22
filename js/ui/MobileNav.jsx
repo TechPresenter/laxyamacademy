@@ -111,7 +111,7 @@ export function MobileDrawer({ onClose, onSearch }) {
           <div className="relative overflow-hidden rounded-2xl bg-navy-mesh p-4 text-white">
             <div aria-hidden="true" className="dot-grid absolute inset-0 opacity-40" />
             {user ? (
-              <div className="relative">
+              <div className="relative" data-clarity-mask="True">
                 <div className="flex items-center gap-3">
                   <Avatar user={user} className="size-12 ring-2 ring-white/40" />
                   <div className="min-w-0">
@@ -149,6 +149,20 @@ export function MobileDrawer({ onClose, onSearch }) {
               </div>
             )}
           </div>
+
+          {/* Admission form (/admission) */}
+          <Link to="/admission" onClick={onClose} data-track="apply_click" data-track-label="Menu admission"
+            className="group relative flex items-center gap-3 overflow-hidden rounded-2xl bg-gradient-to-r from-coral via-[#ff6a3d] to-gold p-3.5 text-white shadow-[0_12px_26px_-14px_rgb(240_78_35/0.9)]">
+            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-white/20 ring-1 ring-white/30"><Icon name="clipboard" className="size-5" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2 font-display text-base font-extrabold">
+                Admission Open
+                <span aria-hidden="true" className="relative flex size-2"><span className="absolute inline-flex size-full rounded-full bg-white opacity-75 motion-safe:animate-ping" /><span className="relative inline-flex size-2 rounded-full bg-white" /></span>
+              </span>
+              <span className="block text-xs text-white/90">Fill the admission form in 2 minutes</span>
+            </span>
+            <Icon name="arrowRight" className="size-5 shrink-0 transition-transform group-hover:translate-x-0.5" />
+          </Link>
 
           {/* Search shortcut */}
           {hdr.show_search !== false && (

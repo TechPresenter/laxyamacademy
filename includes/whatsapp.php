@@ -1551,12 +1551,15 @@ function whatsapp_staff_alert_from_path(string $subject, string $adminPath): int
             return 0;
         }
         $sources = ['contact_form' => 'Contact form', 'callback' => 'Callback request', 'popup' => 'Website popup', 'course_page' => 'Course page',
-            'newsletter_block' => 'Newsletter block', 'chatbot' => 'Chatbot', 'home_cta' => 'Homepage', 'hero_card' => 'Hero card', 'careers' => 'Careers'];
+            'newsletter_block' => 'Newsletter block', 'chatbot' => 'Chatbot', 'home_cta' => 'Homepage', 'hero_card' => 'Hero card', 'careers' => 'Careers',
+            'admission_form' => 'Admission form'];
         $phone = whatsapp_normalize_phone((string) $e['phone']);
         return whatsapp_staff_alert('admin_new_enquiry', $admin + [
             'student_name' => $e['name'], 'lead_name' => $e['name'], 'lead_phone' => $phone['display'] ?? ((string) $e['phone'] ?: 'Not given'),
             'lead_email' => (string) $e['email'] ?: 'Not given', 'lead_source' => $sources[$e['source']] ?? 'Website',
-            'course_name' => (string) $e['title'] ?: 'General enquiry',
+            'course_name' => $e['source'] === 'admission_form'
+                ? 'Admission form (ADM-' . str_pad((string) $e['id'], 5, '0', STR_PAD_LEFT) . ')'
+                : ((string) $e['title'] ?: 'General enquiry'),
         ], ['enquiry', (int) $e['id']]);
     }
     if ($page === 'orders.php' && !empty($q['order']) && str_starts_with($subject, 'New payment')) {

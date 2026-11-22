@@ -104,6 +104,11 @@
     from { background-position: -200% 0; }
     to { background-position: 200% 0; }
   }
+  /* Light streak across the header "Admission Open" button (js/ui/Header.jsx AdmissionLink) */
+  @keyframes admission-shine {
+    0%, 55% { transform: translateX(0) skewX(-12deg); }
+    100% { transform: translateX(260px) skewX(-12deg); }
+  }
   @keyframes wiggle {
     0%, 100% { transform: rotate(0); }
     20% { transform: rotate(-12deg); }
