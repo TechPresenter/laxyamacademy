@@ -1,4 +1,4 @@
-// About page: CMS copy (cms_sections page_about), exams we cover, the ISO certificate (layout.certification),
+// About page: CMS copy (cms_sections page_about), our course categories (both mains), the ISO certificate (layout.certification),
 // the legal entity behind the brand (layout.company), contact details and the About-page YouTube / Instagram videos.
 import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
@@ -11,6 +11,19 @@ import { VideoSections } from '../js/home/media.jsx';
 // Shown only until layout.company arrives (or if the API predates it)
 const COMPANY_FALLBACK = { legal_name: 'LAXYAM INNOVATIVE EDUSKIL PRIVATE LIMITED', cin: 'U85491DL2026PTC470370' };
 const TINTS = ['#0B63F6', '#6D4AFF', '#0EA5A4', '#F04E23', '#FFB020', '#16A34A'];
+
+/**
+ * The main categories (Government Exam Preparation, Skill Development) with only their live sub-categories
+ * (count > 0), from layout.mega (course_category_tree); falls back to the flat layout.categories (`main` key).
+ */
+function catalogueMains(site) {
+  const live = (c) => !!c?.slug && Number(c.count) > 0;
+  const mega = (site?.mega || []).filter((m) => m?.slug && Array.isArray(m.children));
+  if (mega.length) return mega.map((m) => ({ ...m, children: m.children.filter(live) }));
+  const flat = site?.categories || [];
+  if (!flat.some((c) => 'main' in c)) return [];
+  return flat.filter((c) => !c.main).map((m) => ({ ...m, children: flat.filter((c) => c.main === m.slug && live(c)) }));
+}
 
 export default function About() {
   useRouteSeo();
@@ -30,7 +43,8 @@ export default function About() {
   const s = site?.site || {};
   const company = { ...COMPANY_FALLBACK, ...Object.fromEntries(Object.entries(site?.company || {}).filter(([, v]) => v)) };
   const address = company.address || s.address;
-  const exams = (site?.mega?.length ? site.mega : site?.categories || []).filter((c) => c?.slug);
+  const mains = catalogueMains(site);
+  const liveSubs = mains.reduce((n, m) => n + m.children.length, 0);
   const sections = data?.sections?.filter((x) => x.heading || x.html) || [];
   const phone = (s.phone || '').replace(/[^\d+]/g, '');
   const whatsapp = (s.whatsapp || '').replace(/\D/g, '');
@@ -58,10 +72,10 @@ export default function About() {
               <div className="relative rounded-[2rem] border border-line bg-white/70 p-6 shadow-card-hover backdrop-blur">
                 <img src={data.image_url} alt="" width="560" height="420" loading="lazy" className="mx-auto w-full" />
               </div>
-              {exams.length > 0 && (
+              {liveSubs > 0 && (
                 <div className="glass-light absolute -bottom-5 left-4 flex animate-float items-center gap-3 rounded-2xl px-4 py-2.5 shadow-card-hover">
-                  <span className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-primary to-violet text-white"><Icon name="target" className="size-5" /></span>
-                  <span className="leading-tight"><span className="block font-display text-lg font-extrabold text-navy">{exams.length}</span><span className="block text-[11px] font-semibold text-muted">exam categories</span></span>
+                  <span className="grid size-10 place-items-center rounded-xl bg-gradient-to-br from-primary to-violet text-white"><Icon name="layers" className="size-5" /></span>
+                  <span className="leading-tight"><span className="block font-display text-lg font-extrabold text-navy">{liveSubs}</span><span className="block text-[11px] font-semibold text-muted">{liveSubs === 1 ? 'course category' : 'course categories'}</span></span>
                 </div>
               )}
             </Reveal>
@@ -94,22 +108,51 @@ export default function About() {
         </section>
       )}
 
-      {exams.length > 0 && (
+      {liveSubs > 0 && (
         <section className="section-y">
           <div className="container-x">
-            <SectionHeading eyebrow={<><Icon name="graduationCap" className="size-3.5" />Exams</>} title="Exams we" highlight="prepare you for"
+            <SectionHeading eyebrow={<><Icon name="graduationCap" className="size-3.5" />Courses</>} title="What we" highlight="teach"
+              subtitle="Government exam preparation and job-oriented skill development, under one roof."
               action={<Link to="/categories" className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">All categories <Icon name="arrowRight" className="size-4" /></Link>} />
-            <Reveal as="ul" className="flex flex-wrap gap-3">
-              {exams.map((c) => (
-                <li key={c.slug}>
-                  <Link to={categoryPath(c.slug)} className="group inline-flex items-center gap-2.5 rounded-2xl border border-line bg-white px-4 py-3 font-display text-sm font-bold text-navy shadow-card transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-card-hover">
-                    {c.icon && <span className="grid size-8 place-items-center rounded-xl" style={{ backgroundColor: (c.color || '#0B63F6') + '1A', color: c.color || '#0B63F6' }}><Icon name={c.icon} className="size-4" /></span>}
-                    {c.name}
-                    {Number(c.count) > 0 && <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] text-muted">{c.count}</span>}
-                  </Link>
-                </li>
-              ))}
-            </Reveal>
+            <div className={'grid gap-4 ' + (mains.length > 1 ? 'lg:grid-cols-2' : '')}>
+              {mains.map((m, i) => {
+                const color = m.color || '#0B63F6';
+                const n = Number(m.count) || 0;
+                return (
+                  <Reveal key={m.slug} delay={i * 80} className="min-w-0">
+                    <div role="group" aria-labelledby={`about-cat-${m.slug}`} className="h-full rounded-2xl border border-line bg-white p-3.5 shadow-card sm:p-4">
+                      <div className="flex items-center gap-3">
+                        <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl text-white" style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #08264D))` }}>
+                          <Icon name={m.icon || 'layers'} className="size-5" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <h3 id={`about-cat-${m.slug}`} className="font-display text-base leading-tight font-extrabold text-navy">{m.name}</h3>
+                          <p className="mt-0.5 text-xs font-semibold text-muted">{n > 0 ? `${n} ${n === 1 ? 'course' : 'courses'}` : 'Coming soon'}</p>
+                        </div>
+                        {n > 0 && (
+                          <Link to={categoryPath(m.slug)} aria-label={`View all ${m.name} courses`} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-[13px] font-bold text-primary hover:bg-primary-soft focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20">
+                            View all<Icon name="arrowRight" className="size-4" />
+                          </Link>
+                        )}
+                      </div>
+                      {m.children.length > 0 && (
+                        <ul className="mt-3 flex flex-wrap gap-2">
+                          {m.children.map((c) => (
+                            <li key={c.slug}>
+                              <Link to={categoryPath(c.slug)} className="inline-flex items-center gap-2 rounded-xl border border-line bg-white py-1.5 pr-2.5 pl-1.5 text-[13px] font-bold text-navy transition-all hover:-translate-y-px hover:border-primary/40 hover:text-primary hover:shadow-card focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20">
+                                <span aria-hidden="true" className="grid size-7 place-items-center rounded-lg" style={{ backgroundColor: (c.color || color) + '1A', color: c.color || color }}><Icon name={c.icon || m.icon || 'book'} className="size-3.5" /></span>
+                                {c.name}
+                                <span className="rounded-full bg-surface px-1.5 py-px text-[11px] font-semibold text-muted">{c.count}<span className="sr-only"> {Number(c.count) === 1 ? 'course' : 'courses'}</span></span>
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </Reveal>
+                );
+              })}
+            </div>
           </div>
         </section>
       )}

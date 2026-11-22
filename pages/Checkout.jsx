@@ -39,8 +39,11 @@ export default function Checkout() {
     }
   }, [data, applied]);
 
+  // Apply Now (enquiry-only / fee-on-request) courses have no online checkout - never a ₹0 "free" enrolment.
+  if (error?.code === 'enquiry_only') return <ApplyOnly slug={slug} />;
   if (error && !data) return <ErrorState error={error} onRetry={reload} />;
   if (!data) return <CheckoutSkeleton />;
+  if (data.course.fee_on_request || data.course.admission === 'enquiry') return <ApplyOnly slug={slug} course={data.course} />;
   if (data.course.is_free) return <FreeEnrol data={data} />;
   return (
     <PaidCheckout
@@ -591,6 +594,40 @@ function CheckoutSkeleton() {
 // ------------------------------------------------------------------
 // Free course: one-click enrolment (prerequisite respected) → /enrolled/<slug>
 // ------------------------------------------------------------------
+/**
+ * /checkout/<slug> for an Apply Now course (admission through the counsellor, fee on request): no payment and no
+ * free enrolment here - point the student to the Apply Now form on the course page instead.
+ */
+function ApplyOnly({ slug, course = null }) {
+  const courseUrl = `/courses/${course?.slug || slug}`;
+  return (
+    <div className="relative isolate overflow-hidden bg-mesh py-10 sm:py-16">
+      <div aria-hidden="true" className="dot-grid-dark absolute inset-0 -z-10 [mask-image:radial-gradient(circle_at_center,black,transparent_70%)]" />
+      <div className="container-x">
+        <div className="mx-auto max-w-lg">
+          <Breadcrumbs items={[{ to: '/courses', label: 'Courses' }, { to: courseUrl, label: course?.title || 'Course details' }, { label: 'Apply' }]} />
+          <div role="status" className="card mt-4 animate-scale-in p-6 sm:p-8">
+            <div className="flex items-start gap-4">
+              <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary-soft text-primary ring-1 ring-primary/10"><Icon name="phoneCall" className="size-6" /></span>
+              <div className="min-w-0">
+                {course?.category?.name && <p className="text-xs font-bold tracking-wide uppercase" style={{ color: course.category.color || '#0B63F6' }}>{course.category.name}</p>}
+                <h1 className="font-display text-xl leading-snug font-bold text-navy">{course?.title ? <>Apply for {course.title}</> : 'Admission is through Apply Now'}</h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                  This course has no online payment. Fill in the short Apply Now form on the course page - our counsellor will call you and share the fee, duration and batch timings.
+                </p>
+              </div>
+            </div>
+            <div className="mt-6 grid gap-2.5 sm:grid-cols-2">
+              <Link to={`${courseUrl}#enquire`} data-track="apply_click" className="btn-primary">Apply Now<Icon name="arrowRight" className="size-4" /></Link>
+              <Link to="/courses" className="btn-light">Browse courses</Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function FreeEnrol({ data }) {
   const navigate = useNavigate();
   const { course } = data;

@@ -4,9 +4,12 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { APP_BASE } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Icon, Logo, SmartLink, useSite, categoryPath } from '../components.jsx';
-import { Avatar, HighlightBadge, LanguageToggle, liveCategories } from './Header.jsx';
+import { Avatar, HighlightBadge, LanguageToggle } from './Header.jsx';
 import { useFocusTrap, useScrollLock } from './overlay.js';
-import { DEFAULT_WA_MESSAGE, NAV_ICON, tel, waLink } from './shell-data.js';
+import {
+  DEFAULT_WA_MESSAGE, NAV_ICON, askAboutPath, categoryGradient, categoryTint, courseCount,
+  liveCategories, liveChildren, tel, waLink,
+} from './shell-data.js';
 import { SocialLinks } from './social.jsx';
 
 const TONES = {
@@ -44,6 +47,64 @@ function Toggle({ open, onClick, label, controls }) {
   );
 }
 
+/**
+ * One main category inside the drawer's Courses section: a header row linking to the main page
+ * (icon, name, total) with its own toggle; expanded = live sub chips + "All … courses".
+ */
+function DrawerMain({ main, open, onToggle, onClose }) {
+  const subs = liveChildren(main);
+  const tint = categoryTint(main);
+  const live = Number(main.count) > 0;
+  const id = `drawer-main-${main.slug}`;
+  const head = (
+    <>
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg text-white shadow-sm" style={{ background: categoryGradient(tint) }}><Icon name={main.icon || 'layers'} className="size-4" /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] leading-tight font-bold text-navy">{main.name}</span>
+        <span className="block text-[11px] text-muted">{live ? courseCount(main.count) : 'Coming soon'}</span>
+      </span>
+    </>
+  );
+  return (
+    <li className="overflow-hidden rounded-xl border border-line bg-white">
+      <div className="flex items-center gap-1 p-1">
+        {/* An empty main is not linked: its page would have no courses */}
+        {live
+          ? <Link to={categoryPath(main.slug)} onClick={onClose} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-1.5 transition-colors hover:bg-surface">{head}</Link>
+          : <div className="flex min-w-0 flex-1 items-center gap-2.5 p-1.5">{head}</div>}
+        {subs.length > 0 && <Toggle open={open} onClick={onToggle} label={`${main.name} categories`} controls={id} />}
+        {!live && <Link to={askAboutPath(main.name)} onClick={onClose} className="shrink-0 rounded-lg px-2.5 py-2 text-xs font-bold text-primary transition-colors hover:bg-primary-soft">Ask us</Link>}
+      </div>
+      {/* A simple one-column list (not a grid): the drawer is only ~290px wide inside, so long names
+          ("Government Job Foundation") keep whole words and every row is a full-width tap target. */}
+      {open && subs.length > 0 && (
+        <ul id={id} className="animate-slide-down space-y-0.5 border-t border-line bg-surface/50 p-1.5">
+          {subs.map((c) => {
+            const t = categoryTint(c, tint);
+            return (
+              <li key={c.slug}>
+                <Link to={categoryPath(c.slug)} onClick={onClose} className="flex min-h-11 items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] font-semibold text-ink transition-colors hover:bg-white active:bg-white">
+                  <span className="grid size-7 shrink-0 place-items-center rounded-lg" style={{ backgroundColor: t + '1A', color: t }}><Icon name={c.icon || main.icon} className="size-3.5" /></span>
+                  <span className="min-w-0 flex-1 leading-snug">{c.name}</span>
+                  <span className="shrink-0 rounded-full bg-white px-2 text-[11px] leading-5 font-bold text-muted ring-1 ring-line">
+                    {c.count}<span className="sr-only"> {Number(c.count) === 1 ? 'course' : 'courses'}</span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+          <li>
+            <Link to={categoryPath(main.slug)} onClick={onClose} className="mt-0.5 flex min-h-11 items-center justify-between gap-2 rounded-lg px-2 text-[13px] font-bold text-primary transition-colors hover:bg-white">
+              <span>View all {courseCount(main.count)}<span className="sr-only"> in {main.name}</span></span>
+              <Icon name="arrowRight" className="size-4 shrink-0" />
+            </Link>
+          </li>
+        </ul>
+      )}
+    </li>
+  );
+}
+
 /** Off-canvas menu. Closes on Escape, backdrop tap, any link tap and route change (Layout). */
 export function MobileDrawer({ onClose, onSearch }) {
   const { data } = useSite();
@@ -51,6 +112,7 @@ export function MobileDrawer({ onClose, onSearch }) {
   const navigate = useNavigate();
   const panel = useRef(null);
   const [coursesOpen, setCoursesOpen] = useState(false);
+  const [openMain, setOpenMain] = useState(null); // slug of the expanded main category
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   useScrollLock(true);
   useFocusTrap(panel, true, { onEscape: onClose });
@@ -61,7 +123,14 @@ export function MobileDrawer({ onClose, onSearch }) {
   const labelFor = (url, fallback) => nav.find((n) => n.url === url)?.label || fallback;
   const highlights = data?.highlights || [];
   const newJobs = (data?.jobs_menu?.latest || []).filter((a) => a.is_new).length;
-  const mega = liveCategories(data?.mega); // categories without published courses are not linked
+  // Both main categories (an empty one shows "Coming soon"); the Courses toggle needs one with courses
+  const mains = (data?.mega || []).filter((m) => m?.slug);
+  const hasCourses = liveCategories(mains).length > 0;
+  const toggleCourses = () => {
+    // Opening Courses expands the first main that has sub-categories
+    if (!coursesOpen) setOpenMain(mains.find((m) => liveChildren(m).length > 0)?.slug || null);
+    setCoursesOpen(!coursesOpen);
+  };
 
   const groups = [
     { title: 'Learn', tone: 'primary', items: [
@@ -204,21 +273,18 @@ export function MobileDrawer({ onClose, onSearch }) {
                   return (
                     <li key={item.to}>
                       <Row to={item.to} label={item.label} icon={item.icon || NAV_ICON[item.to] || 'arrowRight'} tone={g.tone} onClose={onClose} badge={badge}>
-                        {item.courses && mega.length > 0 && <Toggle open={coursesOpen} onClick={() => setCoursesOpen((o) => !o)} label="Show course categories" controls="drawer-categories" />}
+                        {item.courses && hasCourses && <Toggle open={coursesOpen} onClick={toggleCourses} label="Show course categories" controls="drawer-categories" />}
                       </Row>
-                      {item.courses && coursesOpen && (
-                        <ul id="drawer-categories" className="mt-1 mb-2 grid animate-slide-down grid-cols-2 gap-1.5 pl-2">
-                          {mega.map((c) => (
-                            <li key={c.slug}>
-                              <Link to={categoryPath(c.slug)} onClick={onClose} className="flex items-center gap-2 rounded-xl border border-line px-2.5 py-2 text-[13px] font-semibold text-ink transition-colors hover:border-primary">
-                                <span className="grid size-7 shrink-0 place-items-center rounded-lg" style={{ backgroundColor: (c.color || '#0B63F6') + '1A', color: c.color || '#0B63F6' }}><Icon name={c.icon} className="size-3.5" /></span>
-                                <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                                <span className="text-[11px] text-muted">{c.count}</span>
-                              </Link>
-                            </li>
-                          ))}
-                          <li className="col-span-2"><Link to="/courses" onClick={onClose} className="flex items-center justify-center gap-1.5 rounded-xl bg-primary-soft px-3 py-2 text-[13px] font-bold text-primary">All courses <Icon name="arrowRight" className="size-4" /></Link></li>
-                        </ul>
+                      {item.courses && hasCourses && coursesOpen && (
+                        <div id="drawer-categories" className="mt-1 mb-2 animate-slide-down space-y-1.5 pl-2">
+                          <ul aria-label="Course categories" className="space-y-1.5">
+                            {mains.map((m) => (
+                              <DrawerMain key={m.slug} main={m} open={openMain === m.slug} onClose={onClose}
+                                onToggle={() => setOpenMain((cur) => (cur === m.slug ? null : m.slug))} />
+                            ))}
+                          </ul>
+                          <Link to="/courses" onClick={onClose} className="flex items-center justify-center gap-1.5 rounded-xl bg-primary-soft px-3 py-2 text-[13px] font-bold text-primary">All courses <Icon name="arrowRight" className="size-4" /></Link>
+                        </div>
                       )}
                     </li>
                   );

@@ -6,7 +6,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api, formatDate, formatPrice } from '../api.js';
 import { Icon, MicButton, useSite, categoryPath } from '../components.jsx';
 import { useFocusTrap, useMediaQuery, useScrollLock } from './overlay.js';
-import { JOB_TYPES, jobAlertPath } from './shell-data.js';
+import { JOB_TYPES, categoryTint, jobAlertPath, liveCategories, liveChildren } from './shell-data.js';
 
 const RECENT_KEY = 'lx-recent-searches';
 const readRecent = () => {
@@ -28,6 +28,9 @@ const GROUPS = [
 
 const QUICK = [['/mock-tests', 'Mock Tests', 'clipboard'], ['/resources', 'Free Resources', 'book'], ['/jobs', 'Latest Govt Jobs', 'briefcase'], ['/live-classes', 'Live Classes', 'video']];
 
+/** Paid course without a set price (skill courses: Apply Now, fee told on enquiry) - never "Free". */
+const feeOnRequest = (c) => !!c.fee_on_request || (!c.is_free && !(Number(c.price) > 0));
+
 function ResultRow({ group, item }) {
   if (group === 'courses') {
     const color = item.category?.color || '#0B63F6';
@@ -40,7 +43,11 @@ function ResultRow({ group, item }) {
           <span className="block truncate font-semibold text-ink">{item.title}</span>
           <span className="block truncate text-xs text-muted">{[item.category?.name, item.subtitle].filter(Boolean).join(' · ')}</span>
         </span>
-        <span className={'shrink-0 text-sm font-extrabold ' + (item.is_free ? 'text-emerald-600' : 'text-navy')}>{item.is_free ? 'Free' : formatPrice(item.price)}</span>
+        {item.is_free
+          ? <span className="shrink-0 text-sm font-extrabold text-emerald-600">Free</span>
+          : feeOnRequest(item)
+            ? <span className="shrink-0 text-xs font-bold whitespace-nowrap text-muted">Fee on request</span>
+            : <span className="shrink-0 text-sm font-extrabold text-navy">{formatPrice(item.price)}</span>}
       </>
     );
   }
@@ -146,7 +153,13 @@ export default function SearchOverlay({ onClose }) {
     setRecent([]);
   };
 
-  const popular = (data?.mega || []).slice(0, 8);
+  // Popular: live sub-categories grouped by main (Government exams, Skill development); live mains are quick links
+  const mains = liveCategories(data?.mega);
+  const popular = mains.map((m) => ({ main: m, subs: liveChildren(m).slice(0, 6) })).filter((g) => g.subs.length > 0);
+  const quick = [
+    ...mains.map((m) => [categoryPath(m.slug), m.short_name || m.name, m.icon || 'layers', categoryTint(m)]),
+    ...QUICK,
+  ];
   const showResults = term.length >= 2 && res && res.term === term;
   let index = -1;
 
@@ -193,22 +206,35 @@ export default function SearchOverlay({ onClose }) {
               )}
               {popular.length > 0 && (
                 <div>
-                  <p className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wider text-muted uppercase"><Icon name="trendingUp" className="size-3.5" />Popular exams</p>
-                  <div className="flex flex-wrap gap-2">
-                    {popular.map((c) => (
-                      <Link key={c.slug} to={categoryPath(c.slug)} onClick={onClose} className="flex items-center gap-2 rounded-full border border-line bg-white py-1.5 pr-3 pl-1.5 text-sm font-semibold text-ink transition-all hover:-translate-y-0.5 hover:border-primary hover:shadow-card">
-                        <span className="grid size-6 place-items-center rounded-full" style={{ backgroundColor: (c.color || '#0B63F6') + '1A', color: c.color || '#0B63F6' }}><Icon name={c.icon} className="size-3.5" /></span>{c.name}
-                      </Link>
+                  <p className="mb-2 flex items-center gap-1.5 text-xs font-bold tracking-wider text-muted uppercase"><Icon name="trendingUp" className="size-3.5" />Popular courses</p>
+                  <div className="space-y-2.5">
+                    {popular.map(({ main, subs }) => (
+                      <div key={main.slug} role="group" aria-label={main.name}>
+                        <p className="mb-1.5 text-[11px] font-semibold text-muted">{main.name}</p>
+                        <div className="flex flex-wrap gap-2">
+                          {subs.map((c) => {
+                            const t = categoryTint(c, categoryTint(main));
+                            return (
+                              <Link key={c.slug} to={categoryPath(c.slug)} onClick={onClose} className="flex items-center gap-2 rounded-full border border-line bg-white py-1.5 pr-3 pl-1.5 text-sm font-semibold text-ink transition-all hover:-translate-y-0.5 hover:border-primary hover:shadow-card">
+                                <span className="grid size-6 place-items-center rounded-full" style={{ backgroundColor: t + '1A', color: t }}><Icon name={c.icon || main.icon} className="size-3.5" /></span>{c.name}
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      </div>
                     ))}
                   </div>
                 </div>
               )}
               <div>
                 <p className="mb-2 text-xs font-bold tracking-wider text-muted uppercase">Quick links</p>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {QUICK.map(([to, label, icon]) => (
-                    <Link key={to} to={to} onClick={onClose} className="flex flex-col items-center gap-1.5 rounded-2xl border border-line bg-white p-3 text-center text-xs font-semibold text-navy transition-all hover:-translate-y-0.5 hover:border-primary hover:shadow-card">
-                      <span className="grid size-9 place-items-center rounded-xl bg-primary-soft text-primary"><Icon name={icon} className="size-[18px]" /></span>{label}
+                <div className={'grid grid-cols-2 gap-2 ' + (quick.length > 4 ? 'sm:grid-cols-3' : 'sm:grid-cols-4')}>
+                  {quick.map(([to, label, icon, tint]) => (
+                    <Link key={to} to={to} onClick={onClose} className="flex items-center gap-2.5 rounded-2xl border border-line bg-white p-2.5 text-xs font-semibold text-navy transition-all hover:-translate-y-0.5 hover:border-primary hover:shadow-card">
+                      <span className={'grid size-9 shrink-0 place-items-center rounded-xl ' + (tint ? '' : 'bg-primary-soft text-primary')} style={tint ? { backgroundColor: tint + '1A', color: tint } : undefined}>
+                        <Icon name={icon} className="size-[18px]" />
+                      </span>
+                      <span className="min-w-0 leading-tight">{label}</span>
                     </Link>
                   ))}
                 </div>
@@ -230,7 +256,7 @@ export default function SearchOverlay({ onClose }) {
               <div className="px-2 py-8 text-center">
                 <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-surface text-muted"><Icon name="search" className="size-6" /></span>
                 <p className="mt-3 font-display font-bold text-navy">No results for “{term}”</p>
-                <p className="mt-1 text-sm text-muted">Try another exam name, or ask our counsellors for help.</p>
+                <p className="mt-1 text-sm text-muted">Try another course or exam name, or ask our counsellors for help.</p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                   <Link to="/courses" onClick={onClose} className="btn-light btn-sm">Browse all courses</Link>
                   <Link to="/contact" onClick={onClose} className="btn-primary btn-sm">Talk to a counsellor</Link>

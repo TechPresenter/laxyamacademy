@@ -557,7 +557,8 @@ function profile(array $user): array
             'tests' => (int) db_value("SELECT COUNT(*) FROM exam_attempts WHERE user_id = ? AND status <> 'in_progress'", [$user['id']]),
         ],
         'deletion_requested_at' => iso_datetime(db_value('SELECT deletion_requested_at FROM users WHERE id = ?', [$user['id']])),
-        'categories' => array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name']], fetch_course_categories()),
+        // Catalogue order (main, then its sub-categories); main = the main category's slug for a sub-category, null for a main.
+        'categories' => array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'parent_id' => $c['parent_id'], 'main' => $c['parent_slug']], fetch_course_categories()),
     ];
 }
 
@@ -940,10 +941,12 @@ function enrolment_detail(array $user): never
     $row = preg_match('/^[a-z0-9-]{1,200}$/', $slug) ? db_one(
         "SELECT e.id, e.status, e.source, e.order_id, e.progress_percent, e.enrolled_at, e.expires_at, e.completed_at,
                 c.id AS course_id, c.title, c.slug, c.thumbnail_path, c.validity_days, c.status AS course_status,
-                cat.slug AS category_slug, cat.name AS category_name, cat.color AS category_color, cat.icon AS category_icon
+                cat.slug AS category_slug, cat.name AS category_name, cat.color AS category_color, cat.icon AS category_icon,
+                pc.slug AS category_parent_slug, pc.name AS category_parent_name, pc.color AS category_parent_color, pc.icon AS category_parent_icon
          FROM course_enrolments e
          JOIN courses c ON c.id = e.course_id
          JOIN course_categories cat ON cat.id = c.category_id
+         LEFT JOIN course_categories pc ON pc.id = cat.parent_id
          WHERE e.user_id = ? AND c.slug = ? AND e.status <> 'revoked'",
         [$uid, $slug]
     ) : null;
@@ -989,7 +992,9 @@ function enrolment_detail(array $user): never
             'title' => $row['title'],
             'slug' => $row['slug'],
             'thumbnail_url' => public_file_url($row['thumbnail_path']),
-            'category' => ['slug' => $row['category_slug'], 'name' => $row['category_name'], 'color' => $row['category_color'], 'icon' => $row['category_icon']],
+            // parent = the main category (Government Exam Preparation / Skill Development), as on course cards
+            'category' => ['slug' => $row['category_slug'], 'name' => $row['category_name'], 'color' => $row['category_color'], 'icon' => $row['category_icon'],
+                'parent' => $row['category_parent_slug'] !== null ? ['slug' => $row['category_parent_slug'], 'name' => $row['category_parent_name'], 'color' => $row['category_parent_color'], 'icon' => $row['category_parent_icon']] : null],
             'validity_days' => $row['validity_days'] !== null ? (int) $row['validity_days'] : null,
             'share_url' => course_share_url($row['slug']),
             'available' => $open,

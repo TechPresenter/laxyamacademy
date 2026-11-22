@@ -15,7 +15,14 @@ $isReusable = isset($_GET['reusable']);
 function block_editor(array $blocks): void
 {
     $types = block_types();
-    $cats = array_column(db_all('SELECT slug, name FROM course_categories WHERE is_active = 1 ORDER BY sort_order'), 'name', 'slug');
+    // Active course categories in catalogue order, labelled "Main › Sub" (a main category includes its sub-categories' courses).
+    require_once APP_ROOT . '/includes/catalog.php';
+    $catRows = fetch_course_categories();
+    $catNames = array_column($catRows, 'name', 'slug');
+    $cats = [];
+    foreach ($catRows as $c) {
+        $cats[$c['slug']] = ($c['parent_slug'] !== null ? ($catNames[$c['parent_slug']] ?? $c['parent_slug']) . ' › ' : '') . $c['name'];
+    }
     $reusables = array_column(db_all('SELECT id, name FROM reusable_sections ORDER BY name'), 'name', 'id');
     echo '<div id="blocks" data-blocks>';
     foreach ($blocks as $b) {

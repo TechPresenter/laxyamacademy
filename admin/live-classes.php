@@ -4,6 +4,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../includes/admin-crud.php';
+require_once APP_ROOT . '/includes/catalog.php';
 
 $joinWindow = setting_int('live_join_window_minutes', 15, 0, 240); // admin → Settings → Live classes
 
@@ -170,7 +171,7 @@ crud([
     'fields' => [
         'title' => ['label' => 'Title', 'required' => true, 'max' => 180],
         'course_id' => ['label' => 'Course', 'type' => 'select', 'options' => fn() => options_from("SELECT id, title AS label FROM courses ORDER BY title")],
-        'category_id' => ['label' => 'Exam category', 'type' => 'select', 'options' => fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order')],
+        'category_id' => ['label' => 'Category', 'type' => 'select', 'options' => fn() => course_category_options(), 'hint' => 'Main category or sub-category (Main › Sub). Blank = taken from the course.'],
         'instructor_id' => ['label' => 'Faculty', 'type' => 'select', 'options' => fn() => options_from("SELECT id, name AS label FROM instructors WHERE status = 'active' ORDER BY name")],
         'starts_at' => ['label' => 'Starts at (IST)', 'type' => 'datetime', 'required' => true, 'hint' => 'Changing the time of a scheduled class notifies students with a reminder and, for a course class, its enrolled students.'],
         'duration_minutes' => ['label' => 'Duration (minutes)', 'type' => 'number', 'min' => 10, 'max' => 600, 'default' => 60, 'required' => true],

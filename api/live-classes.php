@@ -119,8 +119,10 @@ function list_classes(): never
         ? "(lc.status = 'completed' OR DATE_ADD(lc.starts_at, INTERVAL lc.duration_minutes MINUTE) <= NOW())"
         : "lc.status <> 'completed' AND DATE_ADD(lc.starts_at, INTERVAL lc.duration_minutes MINUTE) > NOW()";
     if ($cats = query_slugs('category')) {
-        $where[] = 'cat.slug IN (' . db_placeholders(count($cats)) . ')';
-        array_push($params, ...$cats);
+        // A main category (e.g. government-exams) also matches the classes of its sub-categories.
+        $in = db_placeholders(count($cats));
+        $where[] = "(cat.slug IN ({$in}) OR cat.parent_id IN (SELECT pc.id FROM course_categories pc WHERE pc.slug IN ({$in})))";
+        array_push($params, ...$cats, ...$cats);
     }
     $page = query_int('page', 1, 1, 500);
     $per = 12;
@@ -135,7 +137,8 @@ function list_classes(): never
     api_ok([
         'items' => present($rows, $user),
         'pagination' => pagination_meta($total, $page, $per),
-        'categories' => array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name']], fetch_course_categories()),
+        // Catalogue order (main, then its sub-categories); main = the main category's slug for a sub-category, null for a main.
+        'categories' => array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'parent_id' => $c['parent_id'], 'main' => $c['parent_slug']], fetch_course_categories()),
     ] + class_page_meta($user));
 }
 

@@ -148,7 +148,8 @@ if ($source === 'admission_form') {
 }
 if (in_array($source, MESSAGE_OPTIONAL_SOURCES, true)) {
     if (trim((string) $data['message']) === '') {
-        $about = $course ? $course['title'] : ($data['subject'] ?? '');
+        // The enquiry form's subject reads "Interested in: SSC"; drop that prefix so the line is not doubled
+        $about = $course ? $course['title'] : trim((string) preg_replace('/^\s*interested in:?\s*/i', '', (string) ($data['subject'] ?? '')));
         $data['message'] = match ($source) {
             'callback' => 'Callback requested',
             'popup' => 'Enquiry from website popup' . ($popup ? ' "' . $popup['title'] . '"' : ''),

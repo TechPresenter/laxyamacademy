@@ -134,7 +134,9 @@ function player(): never
             'id' => $courseId,
             'slug' => $course['slug'],
             'title' => $course['title'],
-            'is_free' => $effective <= 0,
+            'is_free' => $effective <= 0 && !course_fee_on_request($course),
+            'fee_on_request' => course_fee_on_request($course), // Apply Now only, fee shared by the counsellor
+            'admission' => course_admission($course),
             'price' => $effective,
             'original_price' => (float) $course['price'] > $effective ? (float) $course['price'] : null,
             'thumbnail_url' => public_file_url($course['thumbnail_path']),

@@ -29,12 +29,12 @@ function course_workspace_course(int $id): ?array
         return null;
     }
     return $cache[$id] ??= db_one(
-        "SELECT c.*, cat.name AS category_name, cat.color AS category_color,
+        "SELECT c.*, cat.name AS category_name, cat.color AS category_color, cp.name AS category_parent_name,
             (SELECT COUNT(*) FROM course_sections s WHERE s.course_id = c.id) AS ws_sections,
             (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS ws_lessons,
             (SELECT COUNT(*) FROM learning_resources r WHERE r.course_id = c.id) AS ws_material,
             (SELECT COUNT(*) FROM course_enrolments e WHERE e.course_id = c.id AND e.status = 'active') AS ws_students
-         FROM courses c JOIN course_categories cat ON cat.id = c.category_id WHERE c.id = ?",
+         FROM courses c JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories cp ON cp.id = cat.parent_id WHERE c.id = ?",
         [$id]
     ) ?: null;
 }
@@ -73,9 +73,9 @@ function course_workspace(array|int|null $course, string $active): string
         $admission = course_admission($c);
         $meta = [
             badge((string) $c['status']),
-            '<span><span class="d1-dot" style="background:' . e($color) . '"></span>' . e((string) $c['category_name']) . '</span>',
+            '<span><span class="d1-dot" style="background:' . e($color) . '"></span>' . (!empty($c['category_parent_name']) ? '<span class="muted">' . e((string) $c['category_parent_name']) . ' › </span>' : '') . e((string) $c['category_name']) . '</span>',
             '<span>' . e(COURSE_TYPE_LABELS[$c['course_type']] ?? ucfirst((string) $c['course_type'])) . '</span>',
-            '<span>' . ($c['course_type'] === 'free' ? 'Free' : e(money($price)) . ($price < (float) $c['price'] ? ' <s class="muted">' . e(money($c['price'])) . '</s>' : '')) . '</span>',
+            '<span>' . ($c['course_type'] === 'free' ? 'Free' : (course_fee_on_request($c) ? 'Fee on request' : e(money($price))) . ($price < (float) $c['price'] ? ' <s class="muted">' . e(money($c['price'])) . '</s>' : '')) . '</span>',
             '<span title="How students join this course">' . e(['online' => 'Enroll Now', 'both' => 'Enroll Now + Apply Now', 'enquiry' => 'Apply Now only'][$admission]) . '</span>',
         ];
         $h = '<section class="cw card" aria-label="Course workspace: ' . e((string) $c['title']) . '">'

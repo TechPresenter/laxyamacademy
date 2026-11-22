@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { APP_BASE } from '../js/api.js';
 import { safeNext, useAuth } from '../js/auth.jsx';
 import { Alert, DevLink, Icon, useForm, useSeo, useSite } from '../js/components.jsx';
-import AuthLayout, { Busy, IconField, PasswordField, PasswordStrength, passwordMeetsPolicy } from '../js/account/AuthLayout.jsx';
+import AuthLayout, { Busy, IconField, PasswordField, PasswordStrength, groupByMain, passwordMeetsPolicy } from '../js/account/AuthLayout.jsx';
 import { GoogleButton, OrDivider, useLoginOptions } from '../js/account/SocialLogin.jsx';
 
 const MOBILE_RE = /^\+?\d{10,14}$/; // same rule as validate() 'phone' in includes/functions.php
@@ -79,12 +79,13 @@ export default function Register() {
     })();
   };
   const keepNext = params.get('next') ? `?next=${encodeURIComponent(next)}` : '';
-  const cats = (site?.categories || []).filter((c) => !c.parent_id);
+  // Live sub-categories (with a published course) grouped under Government Exam Preparation / Skill Development
+  const groups = groupByMain(site?.categories, { keep: v.exam_preferences });
 
   return (
     <AuthLayout
       title="Create your free account"
-      subtitle={next.startsWith('/checkout/') ? 'One step before you enrol: create your free account, then pay online for your course.' : 'Join Laxyam Academy and start preparing today.'}
+      subtitle={next.startsWith('/checkout/') ? 'One step before you enrol: create your free account, then pay online for your course.' : 'Join Laxyam Academy and start learning today.'}
       icon="sparkles"
       footer={<>Already have an account? <Link to={`/login${keepNext}`} className="font-semibold text-primary hover:underline">Log in</Link></>}
     >
@@ -116,19 +117,26 @@ export default function Register() {
           <PasswordField id="password" label="Create password" autoComplete="new-password" required value={v.password} onChange={change('password')} error={err('password')} describedBy="pw-strength" />
           <PasswordStrength password={v.password} id="pw-strength" />
         </div>
-        {cats.length > 0 && (
+        {groups.length > 0 && (
           <fieldset>
-            <legend className="label">Preparing for <span className="font-normal text-muted">(optional)</span></legend>
-            <div className="flex flex-wrap gap-2">
-              {cats.map((c) => {
-                const on = v.exam_preferences.includes(c.slug);
-                return (
-                  <button key={c.slug} type="button" aria-pressed={on} onClick={() => togglePref(c.slug)}
-                    className={'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ' + (on ? 'border-primary bg-primary text-white shadow-glow' : 'border-line bg-white text-ink hover:border-primary hover:text-primary')}>
-                    {on && <Icon name="check" className="size-3.5" strokeWidth={3} />}{c.name}
-                  </button>
-                );
-              })}
+            <legend className="label">What do you want to learn? <span className="font-normal text-muted">(optional)</span></legend>
+            <div className="space-y-3">
+              {groups.map((g) => (
+                <div key={g.slug || 'all'} role="group" aria-labelledby={g.name ? `pref-${g.slug}` : undefined}>
+                  {g.name && <p id={`pref-${g.slug}`} className="mb-1.5 text-[11px] font-bold tracking-wide text-muted uppercase">{g.name}</p>}
+                  <div className="flex flex-wrap gap-1.5">
+                    {g.items.map((c) => {
+                      const on = v.exam_preferences.includes(c.slug);
+                      return (
+                        <button key={c.slug} type="button" aria-pressed={on} onClick={() => togglePref(c.slug)}
+                          className={'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20 ' + (on ? 'border-primary bg-primary text-white shadow-glow' : 'border-line bg-white text-ink hover:border-primary hover:text-primary')}>
+                          {on && <Icon name="check" className="size-3.5" strokeWidth={3} />}{c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </fieldset>
         )}

@@ -3,17 +3,21 @@
 // search, helpline, CTA and account). Below xl the nav lives in the mobile drawer.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useMatch, useNavigate } from 'react-router-dom';
-import { APP_BASE, formatPrice } from '../api.js';
+import { APP_BASE } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Icon, Logo, SmartLink, useSite, categoryPath } from '../components.jsx';
 import { useMenuGroup } from './menus.js';
-import { DEFAULT_WA_MESSAGE, HIGHLIGHT_BADGES, navItems, tel, waLink } from './shell-data.js';
+import {
+  DEFAULT_WA_MESSAGE, HIGHLIGHT_BADGES, askAboutPath, categoryGradient, categoryTint, courseCount,
+  liveCategories, liveChildren, navItems, tel, waLink,
+} from './shell-data.js';
 import { SocialLinks } from './social.jsx';
 
-const isExternal = (to) => /^(https?:|mailto:|tel:)/i.test(to || '');
+// Course categories worth linking from menus (those with published courses) - kept exported from here
+// for older imports; they live in shell-data.js.
+export { liveCategories, liveChildren };
 
-/** Exam categories worth linking from menus: those with published courses (count from cms.php layout). */
-export const liveCategories = (list) => (list || []).filter((c) => c?.slug && (c.count == null || Number(c.count) > 0));
+const isExternal = (to) => /^(https?:|mailto:|tel:)/i.test(to || '');
 
 /** Round avatar (photo or initial). */
 export function Avatar({ user, className = 'size-9' }) {
@@ -155,82 +159,81 @@ export function TopBar() {
 // ------------------------------------------------------------------
 // Dropdown panels
 // ------------------------------------------------------------------
-function CoursesMega({ mega, panelProps, onClose }) {
-  const [active, setActive] = useState(mega[0]?.slug);
-  const pointer = useRef('mouse');
-  const cat = mega.find((c) => c.slug === active) || mega[0];
-  const tint = (c) => (/^#[0-9a-f]{6}$/i.test(c.color || '') ? c.color : '#0B63F6');
+/** A main with more live subs than this lists them in two columns (Government's many exams). */
+const MEGA_TWO_COL = 5;
+
+/** One main category in the Courses menu: header row (icon, name, total) + its live subs. */
+function MegaMain({ main, onClose }) {
+  const subs = liveChildren(main);
+  const tint = categoryTint(main);
+  const live = Number(main.count) > 0;
+  const head = (
+    <>
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl text-white shadow-sm" style={{ background: categoryGradient(tint) }}>
+        <Icon name={main.icon || 'layers'} className="size-[18px]" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-display text-sm font-bold text-navy transition-colors group-hover:text-primary">{main.name}</span>
+        <span className="block text-[11px] font-medium text-muted">{live ? courseCount(main.count) : 'Coming soon'}</span>
+      </span>
+    </>
+  );
   return (
-    <div {...panelProps} className="absolute top-full left-0 z-50 pt-3">
-      <div className="grid w-[640px] max-w-[calc(100vw-2rem)] animate-slide-down grid-cols-[220px_1fr] overflow-hidden rounded-2xl border border-line bg-white shadow-card-hover ring-1 ring-navy/5">
-        {/* Sized to its content; only very short windows scroll the list */}
-        <ul aria-label="Exam categories" className="scrollbar-thin max-h-[calc(100vh-9rem)] space-y-0.5 overflow-y-auto border-r border-line bg-surface/80 p-2">
-          {mega.map((c) => {
-            const on = c.slug === cat.slug;
+    <section aria-label={main.name} className="min-w-0 p-3">
+      {/* An empty main is not linked: its page would have no courses */}
+      {live ? (
+        <Link data-menu-item to={categoryPath(main.slug)} onClick={onClose} className="group flex items-center gap-2.5 rounded-xl p-1.5 transition-colors hover:bg-surface">
+          {head}
+          <Icon name="arrowRight" className="size-4 shrink-0 text-muted transition-all group-hover:translate-x-0.5 group-hover:text-primary" />
+        </Link>
+      ) : (
+        <div className="flex items-center gap-2.5 p-1.5">{head}</div>
+      )}
+      {subs.length > 0 && (
+        <ul className={'mt-1.5 grid gap-x-1 gap-y-0.5 border-t border-line pt-1.5 ' + (subs.length > MEGA_TWO_COL ? 'grid-cols-2' : '')}>
+          {subs.map((c) => {
+            const t = categoryTint(c, tint);
             return (
               <li key={c.slug}>
-                <Link data-menu-item to={categoryPath(c.slug)}
-                  onPointerDown={(e) => { pointer.current = e.pointerType; }}
-                  onPointerEnter={(e) => { if (e.pointerType === 'mouse') setActive(c.slug); }}
-                  onKeyDown={() => { pointer.current = 'keyboard'; }}
-                  onFocus={() => setActive(c.slug)}
-                  onClick={(e) => {
-                    // Touch: the first tap previews the category, a second tap opens it
-                    if (pointer.current !== 'mouse' && pointer.current !== 'keyboard' && !on) {
-                      e.preventDefault();
-                      setActive(c.slug);
-                      return;
-                    }
-                    onClose();
-                  }}
-                  className={'flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-semibold transition-all ' + (on ? 'bg-white text-primary shadow-sm ring-1 ring-line' : 'text-ink hover:bg-white/70')}>
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg" style={{ backgroundColor: tint(c) + '1A', color: tint(c) }}><Icon name={c.icon} className="size-4" /></span>
-                  <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                  <span className={'rounded-full px-1.5 text-[11px] font-bold ' + (on ? 'bg-primary text-white' : 'bg-white text-muted ring-1 ring-line')}>{c.count}</span>
+                <Link data-menu-item to={categoryPath(c.slug)} onClick={onClose}
+                  className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-[13px] font-semibold text-ink transition-colors hover:bg-surface hover:text-primary">
+                  <span className="grid size-7 shrink-0 place-items-center rounded-lg" style={{ backgroundColor: t + '1A', color: t }}><Icon name={c.icon || main.icon} className="size-3.5" /></span>
+                  <span className="min-w-0 flex-1 leading-tight">{c.name}</span>
+                  <span className="shrink-0 rounded-full bg-surface px-1.5 text-[11px] leading-5 font-bold text-muted ring-1 ring-line transition-colors group-hover:bg-primary group-hover:text-white group-hover:ring-primary">
+                    {c.count}<span className="sr-only"> {Number(c.count) === 1 ? 'course' : 'courses'}</span>
+                  </span>
                 </Link>
               </li>
             );
           })}
         </ul>
-        <div className="flex min-w-0 flex-col p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <p className="flex min-w-0 items-center gap-2 font-display text-sm font-bold text-navy">
-              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: tint(cat) }} /><span className="truncate">{cat.name} courses</span>
-            </p>
-            <Link data-menu-item to={categoryPath(cat.slug)} onClick={onClose} className="shrink-0 text-xs font-bold text-primary hover:underline">View all{cat.count ? ` (${cat.count})` : ''} →</Link>
-          </div>
-          {cat.courses?.length ? (
-            <ul className="grid gap-1">
-              {cat.courses.slice(0, 4).map((c) => (
-                <li key={c.slug}>
-                  <Link data-menu-item to={`/courses/${c.slug}`} onClick={onClose} className="group flex items-center gap-3 rounded-xl p-2 transition-colors hover:bg-surface">
-                    <span className="grid size-11 shrink-0 place-items-center rounded-xl text-white shadow-sm transition-transform duration-300 group-hover:scale-105" style={{ background: `linear-gradient(135deg, ${tint(cat)}, color-mix(in srgb, ${tint(cat)} 45%, #08264D))` }}>
-                      <Icon name={cat.icon} className="size-5" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold text-ink transition-colors group-hover:text-primary">{c.title}</span>
-                      {c.subtitle && <span className="block truncate text-xs text-muted">{c.subtitle}</span>}
-                    </span>
-                    <span className="shrink-0 text-right">
-                      <span className={'block text-sm font-extrabold ' + (c.is_free ? 'text-emerald-600' : 'text-navy')}>{c.is_free ? 'Free' : formatPrice(c.price)}</span>
-                      {c.badge && !(c.is_free && /^\s*free\s*$/i.test(c.badge)) && <span className="text-[10px] font-bold tracking-wide text-coral uppercase">{c.badge}</span>}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="grid flex-1 place-items-center rounded-xl bg-surface p-6 text-center">
-              <div>
-                <p className="text-sm font-semibold text-navy">New {cat.name} courses are coming soon.</p>
-                <Link data-menu-item to={`/contact?subject=${encodeURIComponent(`${cat.name} courses`)}`} onClick={onClose} className="mt-2 inline-block text-xs font-bold text-primary hover:underline">Ask us about {cat.name} →</Link>
-              </div>
-            </div>
-          )}
-          <div className="mt-auto flex flex-wrap gap-2 border-t border-line pt-3">
-            <Link data-menu-item to="/courses" onClick={onClose} className="btn-primary btn-sm">Browse all courses</Link>
-            <Link data-menu-item to="/mock-tests" onClick={onClose} className="btn-light btn-sm"><Icon name="clipboard" className="size-3.5" />Free mock tests</Link>
-          </div>
+      )}
+      {!live && (
+        <p className="mt-1.5 rounded-lg bg-surface px-2.5 py-2 text-xs text-muted">
+          Coming soon · <Link data-menu-item to={askAboutPath(main.name)} onClick={onClose} className="font-bold text-primary hover:underline">Ask us</Link>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Courses mega menu: one column per main category (Government Exam Preparation | Skill Development). */
+function CoursesMega({ mains, panelProps, onClose }) {
+  // The main with many subs (two-column list) gets the wider column
+  const cols = mains.map((m) => (liveChildren(m).length > MEGA_TWO_COL ? '1.6fr' : '1fr')).join(' ');
+  return (
+    <div {...panelProps} className="absolute top-full left-0 z-50 pt-3">
+      <div className={(mains.length > 1 ? 'w-[740px]' : 'w-[440px]') + ' max-w-[calc(100vw-2rem)] animate-slide-down overflow-hidden rounded-2xl border border-line bg-white shadow-card-hover ring-1 ring-navy/5'}>
+        {/* Sized to its content; only very short windows scroll */}
+        <div className="scrollbar-thin grid max-h-[calc(100vh-12rem)] divide-x divide-line overflow-y-auto" style={{ gridTemplateColumns: cols }}>
+          {mains.map((m) => <MegaMain key={m.slug} main={m} onClose={onClose} />)}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-line bg-surface/70 px-4 py-2.5">
+          <Link data-menu-item to="/courses" onClick={onClose} className="btn-primary btn-sm">All courses<Icon name="arrowRight" className="size-3.5" /></Link>
+          <Link data-menu-item to="/mock-tests" onClick={onClose} className="btn-light btn-sm"><Icon name="clipboard" className="size-3.5" />Free mock tests</Link>
+          <p className="ml-auto text-xs text-muted">
+            Not sure which course? <Link data-menu-item to="/contact" onClick={onClose} className="font-bold text-primary hover:underline">Ask a counsellor</Link>
+          </p>
         </div>
       </div>
     </div>
@@ -264,8 +267,9 @@ function NavItem({ n, data, menu }) {
   const jobsMenu = data?.jobs_menu;
   const isJobs = n.kind === 'jobs';
   // Jobs is a plain, highlighted link (owner's choice: no Jobs dropdown); only Courses opens a menu.
-  const mega = useMemo(() => liveCategories(data?.mega), [data?.mega]);
-  const hasMega = n.kind === 'courses' && mega.length > 0;
+  // Both main categories (an empty one shows "Coming soon"); the menu opens once one has courses
+  const mains = useMemo(() => (data?.mega || []).filter((m) => m?.slug), [data?.mega]);
+  const hasMega = n.kind === 'courses' && liveCategories(mains).length > 0;
   const dropdown = hasMega;
   const hasNew = isJobs && jobsMenu?.latest?.some((a) => a.is_new);
   const external = isExternal(n.to);
@@ -299,7 +303,7 @@ function NavItem({ n, data, menu }) {
           </button>
         )}
       </div>
-      {menu.open && hasMega && <CoursesMega mega={mega} panelProps={menu.panelProps} onClose={menu.close} />}
+      {menu.open && hasMega && <CoursesMega mains={mains} panelProps={menu.panelProps} onClose={menu.close} />}
     </div>
   );
 }

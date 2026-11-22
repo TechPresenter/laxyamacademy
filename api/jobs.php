@@ -44,9 +44,10 @@ function alerts(): never
     $where = [ALERT_PUBLIC_SQL];
     $params = [];
     if ($cats = query_slugs('category')) {
-        // A parent exam category (e.g. "ssc") also matches alerts filed under its sub-categories.
-        $where[] = '(cat.slug = ? OR pcat.slug = ?)';
-        array_push($params, $cats[0], $cats[0]);
+        // A main category (e.g. "government-exams") also matches alerts filed under its sub-categories.
+        $in = db_placeholders(count($cats));
+        $where[] = "(cat.slug IN ({$in}) OR pcat.slug IN ({$in}))";
+        array_push($params, ...$cats, ...$cats);
     }
     if (($q = query_str('q', 100)) !== '') {
         $where[] = '(a.title LIKE ? OR a.organization LIKE ? OR a.summary LIKE ?)';
@@ -78,7 +79,10 @@ function alerts(): never
     ], 200, true);
 }
 
-/** One alert for /jobs/:slug, with up to 6 related alerts (same organisation, then the same exam category). */
+/**
+ * One alert for /jobs/:slug, with up to 6 related alerts: same organisation first, then the same exam
+ * (sub-category, e.g. SSC), then the other exams of its main category (Government Exam Preparation).
+ */
 function alert(): never
 {
     $slug = query_str('slug', 220);
@@ -99,16 +103,17 @@ function alert(): never
     $match = ['a.organization = ?'];
     $params = [(int) $a['id'], $a['organization']];
     if ($a['category_id']) {
-        // Same category, its parent, its sub-categories and its sibling categories.
+        // Same category, its main category, and the main's other sub-categories (siblings); ranked below.
         $catIds = array_values(array_unique(array_filter([(int) $a['category_id'], (int) $a['category_parent_id']])));
         $in = db_placeholders(count($catIds));
         $match[] = "a.category_id IN ({$in}) OR cat.parent_id IN ({$in})";
         array_push($params, ...$catIds, ...$catIds);
     }
     $params[] = $a['organization'];
+    $params[] = (int) ($a['category_id'] ?? 0); // the same exam before the main category's other exams
     $related = db_all(
         'SELECT ' . ALERT_SELECT . ' ' . ALERT_FROM . ' WHERE ' . ALERT_PUBLIC_SQL . ' AND a.id <> ? AND (' . implode(' OR ', $match) . ')
-         ORDER BY a.organization = ? DESC, ' . ALERT_ORDER . ' LIMIT 6',
+         ORDER BY a.organization = ? DESC, COALESCE(a.category_id, 0) = ? DESC, ' . ALERT_ORDER . ' LIMIT 6',
         $params
     );
     api_ok([

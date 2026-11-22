@@ -22,7 +22,7 @@ function block_types(): array
         'video' => ['YouTube video', ['youtube_url' => ['YouTube link', 'url'], 'caption' => ['Caption', 'text']]],
         'buttons' => ['Buttons', ['items' => ['Buttons (one per line: Label | /link)', 'lines']]],
         'course_grid' => ['Course grid', ['title' => ['Title', 'text'], 'category' => ['Category', 'select:categories'], 'limit' => ['Number of courses', 'number']]],
-        'category_grid' => ['Exam categories', ['title' => ['Title', 'text']]],
+        'category_grid' => ['Course categories', ['title' => ['Title', 'text']]],
         'features' => ['Feature cards', ['title' => ['Title', 'text'], 'items' => ['Cards (one per line: Title | description)', 'lines']]],
         'stats' => ['Statistics', ['items' => ['Figures (one per line: Value | Label) - verified numbers only', 'lines']]],
         'testimonials' => ['Testimonials', ['title' => ['Title', 'text'], 'limit' => ['Number to show', 'number']]],
@@ -150,7 +150,15 @@ function resolve_blocks(array $blocks, int $depth = 0): array
                     : fetch_course_cards('1=1', [], 'c.is_featured DESC, c.sort_order', (int) ($d['limit'] ?? 4));
                 break;
             case 'category_grid':
-                $d['categories'] = array_values(array_filter(fetch_course_categories(), fn($c) => $c['parent_id'] === null));
+                // The main categories (Government Exam Preparation, Skill Development) that have courses, each
+                // with its sub-categories that have courses: [{slug, name, short_name, icon, color, description,
+                // course_count, children: [{slug, name, short_name, icon, color, description, course_count}]}]
+                $node = fn(array $c) => ['id' => $c['id'], 'slug' => $c['slug'], 'name' => $c['name'], 'short_name' => $c['short_name'], 'icon' => $c['icon'],
+                    'color' => $c['color'], 'description' => $c['description'], 'course_count' => $c['count'], 'count' => $c['count']];
+                $d['categories'] = array_values(array_map(
+                    fn($m) => $node($m) + ['children' => array_values(array_map($node, array_filter($m['children'], fn($c) => $c['count'] > 0)))],
+                    array_filter(course_category_tree(), fn($m) => $m['count'] > 0)
+                ));
                 break;
             case 'testimonials':
                 $d['items'] = db_all("SELECT name, exam_name, content, rating FROM testimonials WHERE status = 'approved' AND type = 'testimonial' ORDER BY sort_order LIMIT " . max(1, min(12, (int) ($d['limit'] ?? 3))));

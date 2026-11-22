@@ -47,6 +47,7 @@ function CoursePage({ course, viewer: initialViewer, related, asStudent }) {
   // admission: online = Enroll Now; both = Enroll Now + the Apply Now form; enquiry = Apply Now form only.
   const applyForm = course.admission === 'enquiry' || course.admission === 'both';
   const showFees = !course.is_free && (applyForm || course.fee_items?.length > 0);
+  const mainCategory = course.category?.parent || course.category || null;
   useHashScroll();
 
   const tabs = [
@@ -159,7 +160,8 @@ function CoursePage({ course, viewer: initialViewer, related, asStudent }) {
               <span className="eyebrow mb-2">Keep exploring</span>
               <h2 className="font-display text-2xl font-extrabold text-navy sm:text-3xl">Related courses</h2>
             </div>
-            <Link to={categoryPath(course.category?.slug || '')} className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">More {course.category?.name} courses<Icon name="arrowRight" className="size-4" /></Link>
+            {/* Related courses come from the same main category (Government Exam Preparation / Skill Development) */}
+            {mainCategory && <Link to={categoryPath(mainCategory.slug)} className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">More {mainCategory.name} courses<Icon name="arrowRight" className="size-4" /></Link>}
           </div>
           <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{related.map((r) => <li key={r.id} className="min-w-0"><CourseCard course={r} compact /></li>)}</ul>
         </Reveal>
@@ -270,6 +272,11 @@ function PrereqNote({ course, enrol }) {
   );
 }
 
+/** Under "Fee on request" (Apply Now courses without a listed fee). */
+function FeeOnRequestNote({ className = '' }) {
+  return <p className={'text-sm text-muted ' + className}>Our counsellor will share the fee, duration and batch timings.</p>;
+}
+
 /** Online access period ("Lifetime access") - not shown for classroom courses. */
 const accessLabel = (course) => (course.course_type === 'offline' ? null : course.validity_days ? `${validityLabel(course.validity_days)} access` : 'Lifetime access');
 
@@ -307,7 +314,8 @@ function EnrolCard({ course, viewer, enrol }) {
             <Price course={course} size="lg" />
             {off > 0 && <p className="mt-1 text-sm font-semibold text-coral">You save {off}%{course.offer?.ends_at ? ` · offer till ${formatOfferDate(course.offer.ends_at)}` : ' today'}</p>}
             {access && <p className="mt-1 text-sm text-muted">{access}</p>}
-            {enquiry && <p className="mt-1 text-sm text-muted">Admission through our admissions desk{course.fee_items?.length ? ' · see all fee options below' : ''}</p>}
+            {course.fee_on_request ? <FeeOnRequestNote className="mt-1" />
+              : enquiry && <p className="mt-1 text-sm text-muted">Admission through our admissions desk{course.fee_items?.length ? ' · see all fee options below' : ''}</p>}
           </>
         )}
         <div className="mt-4"><CtaButton enrol={enrol} /></div>
@@ -390,7 +398,17 @@ function Hero({ course, viewer, enrol, firstPreview, learnSuffix = '' }) {
               <li><Link to="/" className="hover:text-white">Home</Link></li>
               <li aria-hidden="true"><Icon name="chevronRight" className="size-3.5" /></li>
               <li><Link to="/courses" className="hover:text-white">Courses</Link></li>
-              {course.category && <><li aria-hidden="true"><Icon name="chevronRight" className="size-3.5" /></li><li><Link to={categoryPath(course.category.slug)} className="hover:text-white">{course.category.name}</Link></li></>}
+              {/* Home › Courses › main category › sub category › this course */}
+              {[course.category?.parent, course.category].filter(Boolean).map((cat) => (
+                <li key={cat.slug} className="flex min-w-0 items-center gap-1.5">
+                  <Icon name="chevronRight" className="size-3.5 shrink-0" />
+                  <Link to={categoryPath(cat.slug)} className="hover:text-white">{cat.name}</Link>
+                </li>
+              ))}
+              <li className="hidden min-w-0 items-center gap-1.5 sm:flex">
+                <Icon name="chevronRight" className="size-3.5 shrink-0" />
+                <span aria-current="page" className="max-w-[16rem] truncate text-white/90">{course.title}</span>
+              </li>
             </ol>
           </nav>
           <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -438,7 +456,12 @@ function Hero({ course, viewer, enrol, firstPreview, learnSuffix = '' }) {
 
           {/* Price + CTA on phones and tablets (desktop uses the sticky card) */}
           <div className="mt-6 rounded-2xl bg-white p-4 text-ink shadow-card-hover lg:hidden">
-            {!viewer.enrolled && <div className="mb-3"><Price course={course} size="lg" /></div>}
+            {!viewer.enrolled && (
+              <div className="mb-3">
+                <Price course={course} size="lg" />
+                {course.fee_on_request && <FeeOnRequestNote className="mt-0.5" />}
+              </div>
+            )}
             <CtaButton enrol={enrol} />
             <SecondaryCta enrol={enrol} className="mt-2.5" />
             {enrol.error && <Alert className="mt-3">{enrol.error}</Alert>}
@@ -726,7 +749,9 @@ function Fees({ course }) {
       <p className="mt-5 flex items-start gap-2 rounded-xl bg-primary-soft/60 p-3 text-sm text-navy">
         <Icon name="info" className="mt-0.5 size-4 shrink-0 text-primary" />
         <span className="min-w-0">
-          {course.admission === 'enquiry'
+          {course.fee_on_request && !groups.length
+            ? 'Fee on request: our counsellor will share the fee, duration and batch timings when you apply.'
+            : course.admission === 'enquiry'
             ? (groups.length ? 'Each fee is listed separately and the amounts are not added together. Our admissions desk confirms which fee option applies to you.' : 'Our admissions desk will confirm the batch timings and the complete fee details.')
             : (groups.length ? 'Enroll Now pays the course fee shown above online. The other fees are listed separately and are not added together - our admissions desk confirms which of them apply to you.' : 'Enroll Now pays the course fee shown above online. Our admissions desk confirms the batch timings.')}
           {course.admission !== 'online' && <> <a href="#enquire" onClick={(e) => { e.preventDefault(); openEnquiry(); }} className="font-semibold text-primary underline-offset-2 hover:underline">Apply now</a></>}

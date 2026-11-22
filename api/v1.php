@@ -5,7 +5,7 @@
  *
  *   Authorization: Bearer lxa_…   (or X-API-Key: lxa_…)
  *
- *   GET  v1.php?resource=courses                       scope courses.read    published catalogue
+ *   GET  v1.php?resource=courses                       scope courses.read    published catalogue (category + main_category)
  *   GET  v1.php?resource=enquiries&since=&page=        scope enquiries.read  leads (newest first)
  *   POST v1.php?resource=enquiries  JSON name,email,phone,message,source_note   scope enquiries.write
  *   GET  v1.php?resource=orders&since=&page=           scope orders.read     paid orders
@@ -16,6 +16,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/config.php';
+require_once APP_ROOT . '/includes/catalog.php'; // course_fee_on_request_sql()
 
 header('Cache-Control: no-store');
 $resource = preg_replace('/[^a-z]/', '', (string) ($_GET['resource'] ?? ''));
@@ -69,8 +70,11 @@ $list = function (string $sql, array $params) use ($page, $per): never {
 
 match (true) {
     $resource === 'courses' && $method === 'GET' => $need('courses.read') && $list(
-        "SELECT c.id, c.title, c.slug, cat.name AS category, c.price, c.discount_price, c.course_type, c.level, c.language, c.validity_days, c.updated_at
-         FROM courses c JOIN course_categories cat ON cat.id = c.category_id WHERE c.status = 'published' AND c.updated_at >= ? ORDER BY c.id", [$since]),
+        // main_category: Government Exam Preparation / Skill Development (the sub-category's parent), null for a top-level category.
+        // fee_on_request = 1: Apply Now only, no price (price 0 does NOT mean free for these courses).
+        "SELECT c.id, c.title, c.slug, cat.name AS category, mc.name AS main_category, c.price, c.discount_price, c.course_type, c.level, c.language, c.validity_days, " . course_fee_on_request_sql() . " AS fee_on_request, c.updated_at
+         FROM courses c JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories mc ON mc.id = cat.parent_id
+         WHERE c.status = 'published' AND c.updated_at >= ? ORDER BY c.id", [$since]),
     $resource === 'enquiries' && $method === 'GET' => $need('enquiries.read') && $list(
         'SELECT e.id, e.name, e.email, e.phone, e.subject, e.message, e.source, e.status, c.slug AS course_slug, e.created_at
          FROM enquiries e LEFT JOIN courses c ON c.id = e.course_id WHERE e.created_at >= ? ORDER BY e.id DESC', [$since]),

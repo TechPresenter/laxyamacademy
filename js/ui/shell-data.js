@@ -64,6 +64,29 @@ export const SOCIAL = {
   pinterest: ['Pinterest', 'pinterest', '#E60023'],
 };
 
+// ------------------------------------------------------------------
+// Course categories: two MAIN categories (Government Exam Preparation, Skill Development), each
+// with sub-categories. cms.php?action=layout sends them as data.mega = [main {…, count, children}]
+// and data.categories = every active category flat ({…, count, main: <main slug> | null}).
+// ------------------------------------------------------------------
+/** Categories worth linking from menus: those with published courses (count null = unknown, kept). */
+export const liveCategories = (list) => (list || []).filter((c) => c?.slug && (c.count == null || Number(c.count) > 0));
+
+/** Live sub-categories of a main category (data.mega / home tree `children`). */
+export const liveChildren = (main) => liveCategories(main?.children);
+
+/** A category's colour as #rrggbb (brand blue when missing or not a hex colour). */
+export const categoryTint = (c, fallback = '#0B63F6') => (/^#[0-9a-f]{6}$/i.test(c?.color || '') ? c.color : fallback);
+
+/** Filled icon-tile background for a category colour. */
+export const categoryGradient = (tint) => `linear-gradient(135deg, ${tint}, color-mix(in srgb, ${tint} 45%, #08264D))`;
+
+/** "1 course" / "11 courses". */
+export const courseCount = (n) => `${Number(n) || 0} ${Number(n) === 1 ? 'course' : 'courses'}`;
+
+/** Contact form pre-filled for a category that has no courses yet ("Coming soon · Ask us"). */
+export const askAboutPath = (name) => `/contact?subject=${encodeURIComponent(`${name} courses`)}`;
+
 /** Header/drawer nav items with the special menus they open. */
 export function navItems(data) {
   const raw = data?.nav?.length ? data.nav : DEFAULT_NAV;

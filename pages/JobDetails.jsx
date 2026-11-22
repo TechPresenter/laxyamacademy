@@ -5,10 +5,10 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { formatDate } from '../js/api.js';
 import {
-  CategoryPill, DemoBadge, ErrorState, Icon, PageHeader, Reveal, ShareButtons, Skeleton, useApi, categoryPath, useRouteSeo,
+  CategoryPill, DemoBadge, ErrorState, Icon, PageHeader, Reveal, ShareButtons, Skeleton, useApi, useSite, categoryPath, useRouteSeo,
 } from '../js/components.jsx';
 import { DeadlineChip, JOB_TYPE, JobTypeBadge, NewBadge, daysUntil, formatDay, postedLabel } from '../js/content/shared.jsx';
-import { PrepareCta } from './Jobs.jsx';
+import { PrepareCta, prepCategory } from './Jobs.jsx';
 
 const https = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : null);
 const PREVIEW_STATUS = { draft: 'a draft', archived: 'archived', published: 'scheduled and not live yet' };
@@ -21,6 +21,9 @@ export default function JobDetails() {
   const a = data?.alert;
   const related = data?.related || [];
   const t = JOB_TYPE[a?.type] || JOB_TYPE.notification;
+  const { data: site } = useSite();
+  // Course links go to the alert's exam category only when it has published courses (else Govt Exams / all courses)
+  const prep = prepCategory(site, a?.category);
   useRouteSeo();
 
   if (error?.status === 404) return <AlertNotFound />;
@@ -156,10 +159,10 @@ export default function JobDetails() {
           <div className="card relative overflow-hidden p-5">
             <div aria-hidden="true" className="absolute -top-10 -right-10 size-32 rounded-full bg-primary/10 blur-2xl" />
             <span className="eyebrow">Prepare smarter</span>
-            <h2 className="mt-3 font-display text-lg font-bold text-navy">{a.category?.name ? `${a.category.name} courses & tests` : 'Courses & mock tests'}</h2>
+            <h2 className="mt-3 font-display text-lg font-bold text-navy">{prep?.name ? `${prep.name} courses & tests` : 'Courses & mock tests'}</h2>
             <p className="mt-1 text-sm text-muted">Crack this exam with expert-led courses and full-length mock tests.</p>
             <div className="mt-4 flex flex-col gap-2">
-              <Link to={a.category?.slug ? categoryPath(a.category.slug) : '/courses'} className="btn-primary">View courses <Icon name="arrowRight" className="size-4" /></Link>
+              <Link to={prep?.slug ? categoryPath(prep.slug) : '/courses'} className="btn-primary">View courses <Icon name="arrowRight" className="size-4" /></Link>
               <Link to="/mock-tests" className="btn-light">Take a mock test</Link>
             </div>
           </div>
@@ -179,7 +182,7 @@ export default function JobDetails() {
         </section>
       )}
 
-      <div className="container-x pb-14"><PrepareCta category={a.category} /></div>
+      <div className="container-x pb-14"><PrepareCta category={prep} /></div>
     </>
   );
 }

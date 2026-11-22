@@ -30,18 +30,26 @@ $like = '%' . addcslashes($q, '%_\\') . '%';
 $prefix = addcslashes($q, '%_\\') . '%';
 $limit = SEARCH_LIMIT;
 
-// Courses (published, active category) - same card presenter as the catalogue
+// Courses (published, active category) - same card presenter as the catalogue. The sub-category or its main
+// category (Government Exam Preparation / Skill Development) also matches, e.g. "skill" finds every skill course.
 $courses = array_map(fn($c) => [
     'title' => $c['title'],
     'slug' => $c['slug'],
     'subtitle' => $c['subtitle'],
     'price' => $c['price'],
     'is_free' => $c['is_free'],
+    'fee_on_request' => $c['fee_on_request'], // show "Fee on request", never "Free"
+    'admission' => $c['admission'],
     'thumbnail_url' => $c['thumbnail_url'],
-    'category' => ['name' => $c['category']['name'], 'slug' => $c['category']['slug'], 'color' => $c['category']['color'], 'icon' => $c['category']['icon']],
+    'category' => [
+        'name' => $c['category']['name'], 'slug' => $c['category']['slug'], 'color' => $c['category']['color'], 'icon' => $c['category']['icon'],
+        // main category of the sub-category, or null
+        'parent' => $c['category']['parent'] ? ['name' => $c['category']['parent']['name'], 'slug' => $c['category']['parent']['slug']] : null,
+    ],
 ], fetch_course_cards(
-    '(c.title LIKE ? OR c.subtitle LIKE ? OR c.short_description LIKE ? OR cat.name LIKE ?)',
-    [$like, $like, $like, $like, $prefix],
+    '(c.title LIKE ? OR c.subtitle LIKE ? OR c.short_description LIKE ? OR cat.name LIKE ? OR cat.short_name LIKE ?
+      OR cat.parent_id IN (SELECT pc.id FROM course_categories pc WHERE pc.name LIKE ? OR pc.short_name LIKE ?))',
+    [$like, $like, $like, $like, $like, $like, $like, $prefix], // WHERE placeholders in order, then the ORDER BY one
     '(c.title LIKE ?) DESC, c.is_featured DESC, c.sort_order, c.id',
     $limit
 ));

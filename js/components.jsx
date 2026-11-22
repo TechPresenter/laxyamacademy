@@ -508,14 +508,18 @@ export function CourseThumb({ course, className = '', showBadge = true, imgClass
   );
 }
 
-/** Whole-number discount vs the original price (0 when none). */
+/** Whole-number discount vs the original price (0 when none, and for fee-on-request courses). */
 export const discountPercent = (course) => (
-  !course.is_free && course.original_price > course.price ? Math.round((1 - course.price / course.original_price) * 100) : 0
+  !course.is_free && !course.fee_on_request && course.original_price > course.price ? Math.round((1 - course.price / course.original_price) * 100) : 0
 );
 
 /** Price with strike-through original; showOff adds the "% OFF" pill (always on for size lg). */
 export function Price({ course, size = 'md', showOff }) {
   const big = size === 'lg';
+  // Apply Now courses without a listed fee (price 0): the counsellor shares the fee - never shown as "Free".
+  if (course.fee_on_request) {
+    return <span className={'font-display font-extrabold text-navy/80 ' + (big ? 'text-2xl' : 'text-base')}>Fee on request</span>;
+  }
   if (course.is_free) {
     return <span className={'font-display font-extrabold text-emerald-600 ' + (big ? 'text-3xl' : 'text-lg')}>Free</span>;
   }
@@ -597,7 +601,7 @@ function CardShare({ course }) {
 export function CourseCard({ course, compact = false, showDescription = true }) {
   const url = `/courses/${course.slug}`;
   const color = course.category?.color || '#0B63F6';
-  // Admission through the enquiry form (offline batches): "Enquire Now" opens the course page form instead of checkout.
+  // Admission through the enquiry form (offline batches, skill courses): "Apply Now" opens the course page form instead of checkout.
   const enquiry = course.admission === 'enquiry';
   const meta = [
     course.course_type === 'offline' && ['presentation', 'Offline classes'],
@@ -663,7 +667,7 @@ export function CourseCard({ course, compact = false, showDescription = true }) 
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Link to={url} className="btn-light btn-sm py-2.5 text-[13px]">View Details</Link>
               {enquiry
-                ? <Link to={`${url}#enquire`} className="btn-primary btn-sm py-2.5 text-[13px]">Enquire Now</Link>
+                ? <Link to={`${url}#enquire`} data-track="apply_click" className="btn-primary btn-sm py-2.5 text-[13px]">Apply Now</Link>
                 : <Link to={`/checkout/${course.slug}`} data-track="enroll_click" className="btn-primary btn-sm py-2.5 text-[13px]">{course.is_free ? 'Enroll Free' : 'Enroll Now'}</Link>}
             </div>
           )}
@@ -1158,11 +1162,24 @@ export function EnquiryForm({ source = 'contact_form', course = null, compact = 
   const [errors, setErrors] = useState({});
   const [state, setState] = useState({ status: 'idle', message: '' });
 
-  // Course interest: every category (any course) plus its top courses from the mega menu data
+  // Course interest: one group per main category (Government Exam Preparation, Skill Development) with
+  // "Any <main> course", each sub category that has courses, and - for subs with several courses - those courses.
+  // Built from the mega menu data (mains → children + courses); the flat category list is the fallback.
   const groups = useMemo(() => {
     const mega = data?.mega || [];
-    if (mega.length) return mega.map((c) => ({ slug: c.slug, name: c.name, courses: c.courses || [] }));
-    return (data?.categories || []).map((c) => ({ slug: c.slug, name: c.name, courses: [] }));
+    if (mega.length) {
+      return mega.map((m) => {
+        const courses = m.courses || [];
+        const subs = (m.children || []).filter((s) => s.count > 0)
+          .map((s) => ({ slug: s.slug, name: s.name, count: s.count, courses: courses.filter((c) => c.category_slug === s.slug) }));
+        return { slug: m.slug, name: m.name, count: m.count, subs };
+      }).filter((g) => g.count > 0);
+    }
+    const cats = data?.categories || [];
+    return cats.filter((c) => !c.main && c.count > 0).map((m) => ({
+      slug: m.slug, name: m.name, count: m.count,
+      subs: cats.filter((s) => s.main === m.slug && s.count > 0).map((s) => ({ slug: s.slug, name: s.name, count: s.count, courses: [] })),
+    }));
   }, [data]);
 
   const id = (f) => `${idPrefix}-${f}`;
@@ -1201,10 +1218,22 @@ export function EnquiryForm({ source = 'contact_form', course = null, compact = 
     const national = (n) => n.replace(/[\s()-]/g, '').replace(/^(?:\+?91|0)(?=[6-9]\d{9}$)/, '');
     const mobile = national(v.phone);
     const whatsapp = admission ? (v.sameWhatsapp ? mobile : national(v.whatsapp)) : '';
+    // interest = "cat:<main or sub slug>" or "course:<course slug>"; the API takes a course slug + a free-text subject.
     const [kind, slug] = v.interest.split(':');
-    const group = groups.find((g) => (kind === 'cat' ? g.slug === slug : g.courses.some((c) => c.slug === slug)));
-    const picked = kind === 'course' ? group?.courses.find((c) => c.slug === slug)?.title : group ? `${group.name} exams` : '';
-    const chosenCourse = courseSlug || (kind === 'course' ? slug : null);
+    const subs = groups.flatMap((g) => g.subs);
+    let picked = '';
+    let pickedCourse = null;
+    if (kind === 'course') {
+      picked = subs.flatMap((s) => s.courses).find((c) => c.slug === slug)?.title || '';
+      pickedCourse = picked ? slug : null;
+    } else if (kind === 'cat') {
+      const main = groups.find((g) => g.slug === slug);
+      const sub = main ? null : subs.find((s) => s.slug === slug);
+      picked = main ? `${main.name} (any course)` : sub?.name || '';
+      // A sub category with a single course ("English Speaking") links the lead to that course.
+      if (sub?.count === 1 && sub.courses.length === 1) pickedCourse = sub.courses[0].slug;
+    }
+    const chosenCourse = courseSlug || pickedCourse;
     try {
       const res = await api.post('enquiries.php', {
         name: v.name.trim(),
@@ -1212,7 +1241,7 @@ export function EnquiryForm({ source = 'contact_form', course = null, compact = 
         whatsapp: whatsapp ? '+91' + whatsapp : undefined,
         qualification: admission ? v.qualification : undefined,
         email: v.email.trim() || undefined,
-        subject: picked ? `Interested in ${picked}`.slice(0, 160) : undefined,
+        subject: picked ? `Interested in: ${picked}`.slice(0, 160) : undefined,
         message: v.message.trim() || undefined,
         course: chosenCourse || undefined,
         course_slug: chosenCourse || undefined,
@@ -1316,13 +1345,17 @@ export function EnquiryForm({ source = 'contact_form', course = null, compact = 
       )}
       {!courseSlug && groups.length > 0 && (
         <div>
-          <label htmlFor={id('interest')} className={label}>Course / exam you are interested in</label>
+          <label htmlFor={id('interest')} className={label}>Course you are interested in</label>
           <select {...aria('interest')} value={v.interest} onChange={set('interest')} className="input">
-            <option value="">Select a course or exam</option>
+            <option value="">Select a course</option>
             {groups.map((g) => (
               <optgroup key={g.slug} label={g.name}>
-                <option value={`cat:${g.slug}`}>{g.name} - any course</option>
-                {g.courses.map((c) => <option key={c.slug} value={`course:${c.slug}`}>{c.title}</option>)}
+                <option value={`cat:${g.slug}`}>{`Any ${g.name} course`}</option>
+                {g.subs.flatMap((s) => [
+                  <option key={s.slug} value={`cat:${s.slug}`}>{s.name}</option>,
+                  // Several courses in one sub (e.g. Railway, Subject Foundation): list them indented under it
+                  ...(s.courses.length > 1 ? s.courses.map((c) => <option key={`${s.slug}/${c.slug}`} value={`course:${c.slug}`}>{`   ${c.title}`}</option>) : []),
+                ])}
               </optgroup>
             ))}
           </select>
@@ -1332,7 +1365,7 @@ export function EnquiryForm({ source = 'contact_form', course = null, compact = 
       {(!compact || admission) && (
         <div>
           <label htmlFor={id('message')} className={label}>Message <span className={'font-normal ' + (dark ? 'text-white/60' : 'text-muted')}>(optional)</span></label>
-          <textarea {...aria('message')} rows={3} maxLength={3000} value={v.message} onChange={set('message')} placeholder="Tell us about your target exam, preferred batch or any question." className="input resize-y" />
+          <textarea {...aria('message')} rows={3} maxLength={3000} value={v.message} onChange={set('message')} placeholder="Tell us your goal (target exam or skill), preferred batch or any question." className="input resize-y" />
           {err('message')}
         </div>
       )}

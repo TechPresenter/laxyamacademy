@@ -312,7 +312,7 @@ function ArrowButton({ dir, disabled, onClick, small = false, className = '' }) 
 export function CourseTile({ course, index = 0 }) {
   const color = course.category?.color || '#0B63F6';
   const url = `/courses/${course.slug}`;
-  const off = !course.is_free && course.original_price > course.price ? Math.round((1 - course.price / course.original_price) * 100) : 0;
+  const off = !course.is_free && !course.fee_on_request && course.original_price > course.price ? Math.round((1 - course.price / course.original_price) * 100) : 0;
   return (
     <article
       className="group relative flex h-full flex-col overflow-hidden rounded-2xl border border-line/80 bg-white shadow-card transition-[transform,box-shadow,border-color] duration-300 ease-out hover:-translate-y-1.5 hover:border-primary/30 hover:shadow-card-hover motion-safe:animate-fade-up"
@@ -344,7 +344,9 @@ export function CourseTile({ course, index = 0 }) {
         {course.duration && <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-muted"><Icon name="clock" className="size-3" />{course.duration}</p>}
         <div className="mt-auto flex items-center justify-between gap-2 pt-2.5">
           <span className="min-w-0">
-            {course.is_free ? (
+            {course.fee_on_request ? (
+              <span className="font-display text-[13px] font-extrabold text-navy/80">Fee on request</span>
+            ) : course.is_free ? (
               <span className="font-display text-[15px] font-extrabold text-emerald-600">Free</span>
             ) : (
               <span className="flex flex-wrap items-baseline gap-x-1.5">
