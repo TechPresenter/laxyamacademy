@@ -19,6 +19,10 @@ const COURSE_CARD_COLUMNS = "
     c.language, c.level, c.course_type, c.price, c.discount_price, c.badge, c.is_featured,
     c.rating_avg, c.rating_count, c.is_demo, c.highlights,
     cat.slug AS category_slug, cat.name AS category_name, cat.color AS category_color, cat.icon AS category_icon,
+    (SELECT p.slug FROM course_categories p WHERE p.id = cat.parent_id) AS category_parent_slug,
+    (SELECT p.name FROM course_categories p WHERE p.id = cat.parent_id) AS category_parent_name,
+    (SELECT p.color FROM course_categories p WHERE p.id = cat.parent_id) AS category_parent_color,
+    (SELECT p.icon FROM course_categories p WHERE p.id = cat.parent_id) AS category_parent_icon,
     (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id AND l.status = 'published') AS lessons_count,
     (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id AND l.status = 'published' AND l.is_preview = 1) AS preview_lessons";
 
@@ -65,7 +69,7 @@ const COURSE_HIGHLIGHT_ICONS = [
     'calendar' => 'Calendar', 'clock' => 'Clock', 'infinity' => 'Lifetime / unlimited', 'users' => 'Students',
     'user' => 'Mentor', 'headset' => 'Support', 'messages' => 'Doubt clearing', 'mic' => 'Live audio',
     'monitor' => 'Online / device', 'layers' => 'Modules', 'newspaper' => 'Current affairs', 'globe' => 'Online',
-    'languages' => 'Languages', 'globeLang' => 'Bilingual', 'shield' => 'Trusted', 'star' => 'Star',
+    'languages' => 'Languages', 'globeLang' => 'Bilingual', 'sparkles' => 'Confidence / personality', 'presentation' => 'Classroom', 'shield' => 'Trusted', 'star' => 'Star',
     'calculator' => 'Maths / aptitude', 'puzzle' => 'Reasoning', 'atom' => 'Science', 'landmark' => 'Polity / UPSC',
     'presentation' => 'Classroom', 'briefcase' => 'Career', 'bell' => 'Alerts', 'lock' => 'Secure',
     'whatsapp' => 'WhatsApp group', 'youtube' => 'YouTube', 'telegram' => 'Telegram',
@@ -276,11 +280,33 @@ function course_info_sections(?string $json): array
     return array_slice($out, 0, 10);
 }
 
+/**
+ * "Fee on request": an Apply Now-only course without a price (e.g. the Skill Development courses).
+ * The website shows "Fee on request" and never "Free"; the counsellor shares the fee on the call.
+ */
+function course_fee_on_request(array $row): bool
+{
+    // A Free-type course stays "Free"; a priced course on a 100% sale stays "Free" during the offer.
+    return course_admission($row) === 'enquiry' && ($row['course_type'] ?? '') !== 'free' && (float) ($row['price'] ?? 0) <= 0;
+}
+
+/** SQL twin of course_fee_on_request() (alias c; columns compared with literals only - MySQL 8 safe). */
+function course_fee_on_request_sql(): string
+{
+    return in_array('enquiry', course_admission_modes(), true)
+        ? "(c.admission_mode = 'enquiry' AND c.course_type <> 'free' AND c.price <= 0)"
+        : '(1 = 0)';
+}
+
+/** The SQL condition "the course's category and its main category (if any) are switched on" (alias cat). */
+const CATEGORY_LIVE_SQL = '(cat.is_active = 1 AND (cat.parent_id IS NULL OR EXISTS (SELECT 1 FROM course_categories pa WHERE pa.id = cat.parent_id AND pa.is_active = 1)))';
+
 function format_course_card(array $row): array
 {
     $effective = course_effective_price($row);
     $original = (float) $row['price'];
     $onOffer = $original > $effective;
+    $feeOnRequest = course_fee_on_request($row);
     return [
         'id' => (int) $row['id'],
         'slug' => $row['slug'],
@@ -292,7 +318,8 @@ function format_course_card(array $row): array
         'language' => $row['language'],
         'level' => $row['level'],
         'course_type' => $row['course_type'],
-        'is_free' => $effective <= 0,
+        'is_free' => $effective <= 0 && !$feeOnRequest,
+        'fee_on_request' => $feeOnRequest,
         'price' => $effective,
         'original_price' => $onOffer ? $original : null,
         // Last moment of the sale price, when the offer has an end date (shown as "Offer till …").
@@ -309,6 +336,13 @@ function format_course_card(array $row): array
             'name' => $row['category_name'],
             'color' => $row['category_color'],
             'icon' => $row['category_icon'],
+            // Main category (Government Exam Preparation / Skill Development) of a sub-category, else null
+            'parent' => !empty($row['category_parent_slug']) ? [
+                'slug' => $row['category_parent_slug'],
+                'name' => $row['category_parent_name'],
+                'color' => $row['category_parent_color'],
+                'icon' => $row['category_parent_icon'],
+            ] : null,
         ],
         'is_demo' => (bool) $row['is_demo'],
         'preview_lessons' => (int) ($row['preview_lessons'] ?? 0),
@@ -323,8 +357,8 @@ function fetch_course_cards(string $where = '1=1', array $params = [], string $o
     $rows = db_all(
         'SELECT ' . course_card_columns() . "
          FROM courses c
-         JOIN course_categories cat ON cat.id = c.category_id AND cat.is_active = 1
-         WHERE c.status = 'published' AND ({$where})
+         JOIN course_categories cat ON cat.id = c.category_id
+         WHERE c.status = 'published' AND " . CATEGORY_LIVE_SQL . " AND ({$where})
          ORDER BY {$orderBy}
          LIMIT " . max(1, min(100, $limit)),
         $params
@@ -572,21 +606,83 @@ function send_due_class_reminders(?int $withinMinutes = null): int
     return count($due);
 }
 
-/** Active categories with published course counts. */
+/**
+ * The two-level course catalogue: every active MAIN category (Government Exam Preparation, Skill
+ * Development; parent_id NULL) in order, ALWAYS returned even without courses (count 0 = coming soon),
+ * each with its active sub-categories. count = published courses incl. sub-categories.
+ * Shape: [{id, name, slug, short_name, icon, color, description, count, children: [{id, name, slug, short_name, icon, color, description, count}]}]
+ */
+function course_category_tree(): array
+{
+    $all = fetch_course_categories();
+    $node = fn(array $c) => [
+        'id' => $c['id'], 'name' => $c['name'], 'slug' => $c['slug'], 'short_name' => $c['short_name'], 'icon' => $c['icon'],
+        'color' => $c['color'], 'description' => $c['description'], 'count' => $c['course_count'],
+    ];
+    $tree = [];
+    foreach ($all as $c) {
+        if ($c['parent_id'] === null) {
+            $tree[$c['id']] = $node($c) + ['children' => []];
+        }
+    }
+    foreach ($all as $c) {
+        if ($c['parent_id'] !== null && isset($tree[$c['parent_id']])) {
+            $tree[$c['parent_id']]['children'][] = $node($c);
+        }
+    }
+    return array_values($tree);
+}
+
+/**
+ * Admin <select> options for course categories, labelled "Main › Sub" in catalogue order
+ * ([id => label]). $leavesOnly: only categories without sub-categories (where courses belong);
+ * $mainSlug: only that main category's subtree (e.g. job alerts: 'government-exams').
+ */
+function course_category_options(bool $leavesOnly = false, ?string $mainSlug = null, bool $activeOnly = false): array
+{
+    $rows = db_all(
+        'SELECT c.id, c.name, c.parent_id, c.is_active, p.name AS parent_name, p.slug AS parent_slug, c.slug,
+                (SELECT COUNT(*) FROM course_categories k WHERE k.parent_id = c.id) AS kids
+         FROM course_categories c LEFT JOIN course_categories p ON p.id = c.parent_id
+         ORDER BY COALESCE(p.sort_order, c.sort_order), COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.sort_order, c.name'
+    );
+    $out = [];
+    foreach ($rows as $r) {
+        if ($leavesOnly && (int) $r['kids'] > 0) {
+            continue;
+        }
+        if ($activeOnly && !(int) $r['is_active']) {
+            continue;
+        }
+        if ($mainSlug !== null && $r['slug'] !== $mainSlug && $r['parent_slug'] !== $mainSlug) {
+            continue;
+        }
+        $out[(int) $r['id']] = ($r['parent_name'] !== null ? $r['parent_name'] . ' › ' : '') . $r['name'] . ((int) $r['is_active'] ? '' : ' (off)');
+    }
+    return $out;
+}
+
+/**
+ * Active categories with published course counts, in tree order: each main category (Government Exam
+ * Preparation, Skill Development) followed by its sub-categories. course_count includes sub-category
+ * courses; sub-categories of a switched-off main category are left out.
+ */
 function fetch_course_categories(): array
 {
     $rows = db_all(
         "SELECT cat.id, cat.parent_id, cat.name, cat.slug, cat.short_name, cat.icon, cat.color, cat.description,
-                cat.seo_title, cat.seo_description,
+                cat.seo_title, cat.seo_description, p.slug AS parent_slug,
                 (SELECT COUNT(*) FROM courses c JOIN course_categories cc ON cc.id = c.category_id
                   WHERE c.status = 'published' AND cc.is_active = 1 AND (cc.id = cat.id OR cc.parent_id = cat.id)) AS course_count
          FROM course_categories cat
-         WHERE cat.is_active = 1
-         ORDER BY cat.sort_order, cat.name"
+         LEFT JOIN course_categories p ON p.id = cat.parent_id
+         WHERE cat.is_active = 1 AND (cat.parent_id IS NULL OR p.is_active = 1)
+         ORDER BY COALESCE(p.sort_order, cat.sort_order), COALESCE(cat.parent_id, cat.id), cat.parent_id IS NOT NULL, cat.sort_order, cat.name"
     );
     return array_map(fn($r) => [
         'id' => (int) $r['id'],
         'parent_id' => $r['parent_id'] !== null ? (int) $r['parent_id'] : null,
+        'parent_slug' => $r['parent_slug'],
         'name' => $r['name'],
         'slug' => $r['slug'],
         'short_name' => $r['short_name'],

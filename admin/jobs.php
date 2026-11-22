@@ -5,6 +5,25 @@ declare(strict_types=1);
 
 require __DIR__ . '/../includes/admin-crud.php';
 require_once APP_ROOT . '/includes/recruitment.php';
+require_once APP_ROOT . '/includes/catalog.php';
+
+/** Job alert exam categories: the Government Exam Preparation subtree only, labelled by exam (SSC, Banking …). */
+function job_alert_category_options(): array
+{
+    $govt = course_category_options(false, 'government-exams');
+    if (!$govt) {
+        return course_category_options(); // migration 022 not applied yet, or the main category was renamed
+    }
+    $out = array_map(fn(string $l) => str_contains($l, ' › ') ? substr($l, strpos($l, ' › ') + strlen(' › ')) : $l . ' (general)', $govt);
+    // Keep the edited alert's current category selectable, so saving never clears it
+    $id = (int) ($_GET['id'] ?? 0);
+    $cur = $id ? (int) db_value('SELECT category_id FROM job_alerts WHERE id = ?', [$id]) : 0;
+    if ($cur && !isset($out[$cur])) {
+        $all = course_category_options();
+        $out[$cur] = $all[$cur] ?? 'Current category';
+    }
+    return $out;
+}
 
 $me = require_staff_page();
 require_permission('cms.manage');
@@ -428,7 +447,7 @@ function alert_fields(): array
         'slug' => ['label' => 'Slug (page address: /jobs/slug)', 'type' => 'slug', 'from' => 'title', 'required' => true, 'unique' => true],
         'alert_type' => ['label' => 'Type', 'type' => 'select', 'required' => true, 'default' => 'notification', 'options' => JOB_ALERT_TYPE_LABELS],
         'organization' => ['label' => 'Recruiting organisation', 'required' => true, 'max' => 160, 'placeholder' => 'e.g. Staff Selection Commission (SSC)'],
-        'category_id' => ['label' => 'Exam category', 'type' => 'select', 'options' => fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order, name'), 'hint' => 'Used for the exam filter on /jobs, related alerts and the "Prepare with us" courses.'],
+        'category_id' => ['label' => 'Exam category', 'type' => 'select', 'options' => fn() => job_alert_category_options(), 'hint' => 'Government Exam Preparation › exam. Used for the exam filter on /jobs, related alerts and the "Prepare with us" courses.'],
         'official_url' => ['label' => 'Official notification link (https://)', 'type' => 'url', 'required' => true, 'full' => true, 'hint' => 'Always the official website or notification PDF - never a third-party site.'],
         'vacancies' => ['label' => 'Vacancies (as per notification)', 'max' => 60, 'placeholder' => 'e.g. 14,582'],
         'qualification' => ['label' => 'Eligibility / qualification', 'max' => 200, 'placeholder' => 'e.g. Graduation from a recognised university'],
@@ -806,7 +825,7 @@ crud(['tabs' => $common['tabs'] . $summary] + $common + [
     'search' => ['t.title', 't.organization'],
     'filters' => [
         'alert_type' => ['col' => 't.alert_type', 'label' => 'Types', 'options' => JOB_ALERT_TYPE_LABELS],
-        'category' => ['col' => 't.category_id', 'label' => 'Exam categories', 'options' => fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order, name')],
+        'category' => ['col' => 't.category_id', 'label' => 'Exam categories', 'options' => fn() => job_alert_category_options()],
         'state' => ['col' => "IF(t.last_date IS NULL OR t.last_date > CURDATE() + INTERVAL " . JOB_ALERT_CLOSING_DAYS . " DAY, 'open', IF(t.last_date < CURDATE(), 'expired', 'closing'))", 'label' => 'Deadlines', 'options' => ['open' => 'Open / no last date', 'closing' => 'Closing within ' . JOB_ALERT_CLOSING_DAYS . ' days', 'expired' => 'Expired']],
         'status' => ['col' => 't.status', 'label' => 'Statuses', 'options' => ['published' => 'Published', 'draft' => 'Draft', 'archived' => 'Archived']],
     ],

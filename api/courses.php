@@ -23,7 +23,7 @@ match ($_GET['action'] ?? 'list') {
 
 function course_list(): never
 {
-    $where = ["c.status = 'published'", 'cat.is_active = 1'];
+    $where = ["c.status = 'published'", CATEGORY_LIVE_SQL]; // the category and its main category are switched on
     $params = [];
 
     $q = query_str('q', 100);
@@ -71,14 +71,21 @@ function course_list(): never
     }
 
     $priceExpr = course_price_sql(); // mirrors course_effective_price()
+    // "Fee on request" courses (Apply Now only, no price) are never "Free", never "up to ₹X" and sort last by price.
+    $onRequest = course_fee_on_request_sql();
+    $pricing = query_str('pricing', 4); // free | paid (the page also sends price_max=0 / price_min=1 for these)
     $min = query_int('price_min', -1, -1, 10_000_000);
     $max = query_int('price_max', -1, -1, 10_000_000);
-    if ($min >= 0) {
+    if ($pricing === 'free') {
+        $where[] = "({$priceExpr} <= 0 AND NOT {$onRequest})";
+    } elseif ($pricing === 'paid') {
+        $where[] = "({$priceExpr} > 0 OR {$onRequest})";
+    } elseif ($min >= 0) {
         $where[] = "{$priceExpr} >= ?";
         $params[] = $min;
     }
-    if ($max >= 0) {
-        $where[] = "{$priceExpr} <= ?";
+    if ($max >= 0 && $pricing !== 'free') {
+        $where[] = "({$priceExpr} <= ? AND NOT {$onRequest})";
         $params[] = $max;
     }
 
@@ -106,10 +113,11 @@ function course_list(): never
 
     $orderBy = match (query_str('sort', 20)) {
         'newest' => 'c.published_at DESC, c.id DESC',
-        'price_asc' => "{$priceExpr} ASC, c.id",
-        'price_desc' => "{$priceExpr} DESC, c.id",
+        'price_asc' => "{$onRequest} ASC, {$priceExpr} ASC, c.id",
+        'price_desc' => "{$onRequest} ASC, {$priceExpr} DESC, c.id",
         'rating' => 'c.rating_avg DESC, c.rating_count DESC, c.id',
-        default => 'c.is_featured DESC, c.sort_order, c.id',
+        // Grouped by main category (Government Exam Preparation first, then Skill Development)
+        default => 'COALESCE((SELECT mp.sort_order FROM course_categories mp WHERE mp.id = cat.parent_id), cat.sort_order), c.is_featured DESC, c.sort_order, c.id',
     };
 
     $page = query_int('page', 1, 1, 1000);
@@ -123,7 +131,7 @@ function course_list(): never
     );
 
     // Facet counts across all published courses
-    $published = "c.status = 'published' AND cat.is_active = 1";
+    $published = "c.status = 'published' AND " . CATEGORY_LIVE_SQL;
     $facet = fn(string $col) => array_column(
         db_all("SELECT {$col} AS k, COUNT(*) AS n {$from} WHERE {$published} GROUP BY {$col}"), 'n', 'k'
     );
@@ -182,7 +190,20 @@ function list_category_meta(string $slug): ?array
         return null;
     }
     $site = setting('site_name', 'Laxyam Academy');
+    // Two-level catalogue: a main category page lists its sub-categories (children); a sub-category page
+    // links its sister sub-categories that have courses (siblings).
+    $all = fetch_course_categories();
+    $self = current(array_filter($all, fn($c) => $c['slug'] === $cat['slug'])) ?: null;
+    $link = fn(array $c) => ['slug' => $c['slug'], 'name' => $c['name'], 'short_name' => $c['short_name'], 'icon' => $c['icon'],
+        'color' => $c['color'], 'description' => $c['description'], 'count' => $c['course_count']];
+    $children = $self ? array_values(array_map($link, array_filter($all, fn($c) => $c['parent_id'] === $self['id']))) : [];
+    $siblings = $self && $self['parent_id'] !== null
+        ? array_values(array_map($link, array_filter($all, fn($c) => $c['parent_id'] === $self['parent_id'] && $c['id'] !== $self['id'] && $c['course_count'] > 0)))
+        : [];
     return seo_category_extras($cat) + [
+        'is_main' => $self !== null && $self['parent_id'] === null,
+        'children' => $children,
+        'siblings' => $siblings,
         'slug' => $cat['slug'],
         'name' => $cat['name'],
         'short_name' => $cat['short_name'],
@@ -226,7 +247,7 @@ function course_detail(): never
          JOIN course_categories cat ON cat.id = c.category_id
          LEFT JOIN courses pre ON pre.id = c.prerequisite_course_id
          LEFT JOIN instructors i ON i.id = c.instructor_id AND i.status = 'active'
-         WHERE c.slug = ? AND " . ($isStaff ? '1=1' : "((c.status = 'published' AND cat.is_active = 1)
+         WHERE c.slug = ? AND " . ($isStaff ? '1=1' : "((c.status = 'published' AND " . CATEGORY_LIVE_SQL . ")
             OR (c.status = 'archived' AND EXISTS (SELECT 1 FROM course_enrolments ae WHERE ae.course_id = c.id AND ae.user_id = ?
                 AND ae.status = 'active' AND (ae.expires_at IS NULL OR ae.expires_at > NOW()))))"), // finished batch: its students keep access
         $isStaff ? [$slug] : [$slug, (int) ($user['id'] ?? 0)]
@@ -299,11 +320,15 @@ function course_detail(): never
         }
     }
 
-    $related =fetch_course_cards('c.category_id = ? AND c.id <> ?', [(int) $row['category_id'], $courseId], 'c.is_featured DESC, c.sort_order', 3);
+    // Related: the same (sub-)category first, then other courses of the same MAIN category - a Government
+    // exam course never suggests Skill Development courses and vice versa.
+    $related = fetch_course_cards('c.category_id = ? AND c.id <> ?', [(int) $row['category_id'], $courseId], 'c.is_featured DESC, c.sort_order', 3);
     if (count($related) < 3) {
+        $mainId = (int) (db_value('SELECT COALESCE(parent_id, id) FROM course_categories WHERE id = ?', [(int) $row['category_id']]) ?: $row['category_id']);
         $exclude = array_merge([$courseId], array_column($related, 'id'));
         $related = array_merge($related, fetch_course_cards(
-            'c.id NOT IN (' . db_placeholders(count($exclude)) . ')', $exclude, 'c.is_featured DESC, c.sort_order', 3 - count($related)
+            '(cat.id = ? OR cat.parent_id = ?) AND c.id NOT IN (' . db_placeholders(count($exclude)) . ')', [$mainId, $mainId, ...$exclude],
+            'c.is_featured DESC, cat.sort_order, c.sort_order', 3 - count($related)
         ));
     }
 

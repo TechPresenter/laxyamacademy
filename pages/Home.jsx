@@ -121,30 +121,36 @@ function FeatureStrip({ features, overlap }) {
 }
 
 // ------------------------------------------------------------------
-// Courses: category tabs + sliding carousel (swipe / drag / arrows / page dots), then a link to the full grid
+// Courses: main-category tabs (All | Government Exam Preparation | Skill Development) + sliding carousel
+// (swipe / drag / arrows / page dots), then a link to the full grid
 // ------------------------------------------------------------------
+/** The MAIN category of a course card: category.parent for a sub, else the category itself. */
+const courseMain = (c) => c?.category?.parent || c?.category || null;
+const MAIN_ORDER = ['government-exams', 'skill-development'];
+
 function CourseGrid({ block, loading, h1 = null }) {
   const items = block?.items || [];
   const [tab, setTab] = useState('all');
-  // Every category that has a course on the slider, biggest first
+  // One tab per main category with a course on the slider, in catalogue order (Government first)
   const tabs = useMemo(() => {
     const seen = new Map();
     items.forEach((c) => {
-      const cat = c.category;
-      if (!cat?.slug) return;
-      const row = seen.get(cat.slug) || { ...cat, n: 0 };
+      const main = courseMain(c);
+      if (!main?.slug) return;
+      const row = seen.get(main.slug) || { slug: main.slug, name: main.name, color: main.color, n: 0 };
       row.n += 1;
-      seen.set(cat.slug, row);
+      seen.set(main.slug, row);
     });
-    return [...seen.values()].sort((a, b) => b.n - a.n);
+    const rank = (s) => (MAIN_ORDER.includes(s) ? MAIN_ORDER.indexOf(s) : MAIN_ORDER.length);
+    return [...seen.values()].sort((a, b) => rank(a.slug) - rank(b.slug));
   }, [items]);
   if (!loading && !items.length) return null;
 
-  const shown = tab === 'all' ? items : items.filter((c) => c.category?.slug === tab);
+  const shown = tab === 'all' ? items : items.filter((c) => courseMain(c)?.slug === tab);
   const viewAll = tab === 'all' ? '/courses' : categoryPath(tab);
   const tabName = tabs.find((t) => t.slug === tab)?.name;
   const tabBar = tabs.length > 1 ? (
-    <div role="group" aria-label="Filter courses by exam" className="scrollbar-none -mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0">
+    <div role="group" aria-label="Filter courses by category" className="scrollbar-none -mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5 sm:mx-0 sm:px-0">
       {[{ slug: 'all', name: 'All courses', n: items.length }, ...tabs].map((t) => {
         const active = tab === t.slug;
         return (
@@ -235,47 +241,90 @@ function PromoBanners({ items }) {
 }
 
 // ------------------------------------------------------------------
-// Exam categories (top level, with course counts)
+// Course categories: the two MAIN categories (Government Exam Preparation, Skill Development) as compact
+// panels side by side on lg (stacked on phones), each listing its live sub-categories with course counts
 // ------------------------------------------------------------------
+const courseCount = (c) => Number(c?.count ?? c?.course_count ?? 0);
+const plural = (n) => `${n} ${n === 1 ? 'course' : 'courses'}`;
+
 function CategoryGrid({ block }) {
-  const items = (block?.items || []).filter((c) => !c.parent_id && Number(c.count ?? c.course_count ?? 0) > 0);
-  if (!items.length) return null;
+  // data.categories.items = course_category_tree(): both mains, each with children (count may be 0)
+  const mains = (block?.items || []).filter((m) => m?.slug && !m.parent_id && Array.isArray(m.children));
+  // Nothing published in any category yet: no block (a "Coming soon" pair alone says nothing)
+  if (!mains.some((m) => courseCount(m) > 0)) return null;
+  const heading = block.heading || {};
   return (
     <section className="section-y relative overflow-hidden bg-surface">
       <div aria-hidden="true" className="dot-grid-dark absolute inset-0 [mask-image:linear-gradient(to_bottom,black,transparent_70%)]" />
       <div className="container-x relative">
-        <SectionHeading eyebrow={<><Icon name="target" className="size-3.5" />Exams</>} title={block.heading?.title || 'Exam categories'} subtitle={block.heading?.subtitle}
+        <SectionHeading eyebrow={<><Icon name="layers" className="size-3.5" />Categories</>} title={heading.title || 'Explore our courses'}
+          subtitle={heading.title ? heading.subtitle : 'Government exam preparation and job-oriented skill development courses, organised by category.'}
           action={<ViewAll to="/categories">View all categories</ViewAll>} />
-        {/* Compact cards: icon beside the text (stacked on small phones), count under the name */}
-        <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
-          {items.slice(0, 8).map((c, i) => {
-            const n = Number(c.count ?? c.course_count ?? 0);
-            const color = c.color || '#0B63F6';
-            return (
-              <Reveal as="li" key={c.slug} delay={(i % 4) * 60} className="min-w-0">
-                <Link to={categoryPath(c.slug)}
-                  className="group relative flex h-full flex-col gap-3 overflow-hidden rounded-2xl border border-line bg-white p-3.5 shadow-card transition-all duration-300 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--cat)_35%,transparent)] hover:shadow-card-hover sm:flex-row sm:items-start sm:p-4"
-                  style={{ '--cat': color }}>
-                  <span className="grid size-10 shrink-0 place-items-center rounded-xl text-white shadow-sm transition-transform duration-300 group-hover:scale-105 sm:size-11"
-                    style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #08264D))` }}>
-                    <Icon name={c.icon} className="size-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-start justify-between gap-2">
-                      <span className="line-clamp-2 font-display text-[15px] leading-snug font-extrabold text-navy">{c.name}</span>
-                      <Icon name="arrowRight" className="mt-0.5 hidden size-4 shrink-0 text-muted transition-all group-hover:translate-x-0.5 group-hover:text-primary sm:block" />
-                    </span>
-                    {/* The wrapper hides it on phones: a display class on the clamped span itself would undo line-clamp */}
-                    {c.description && <span className="mt-0.5 hidden sm:block"><span className="line-clamp-2 text-xs leading-snug text-muted">{c.description}</span></span>}
-                    <span className="mt-2 inline-block rounded-full px-2 py-px text-[11px] font-bold" style={{ backgroundColor: color + '1A', color }}>{n} {n === 1 ? 'course' : 'courses'}</span>
-                  </span>
-                </Link>
-              </Reveal>
-            );
-          })}
-        </ul>
+        <div className={'grid gap-4 lg:gap-5 ' + (mains.length > 1 ? 'lg:grid-cols-2' : '')}>
+          {mains.map((m, i) => <CategoryPanel key={m.slug} main={m} delay={i * 80} />)}
+        </div>
       </div>
     </section>
+  );
+}
+
+function CategoryPanel({ main, delay }) {
+  const color = main.color || '#0B63F6';
+  const n = courseCount(main);
+  const subs = main.children.filter((c) => c?.slug && courseCount(c) > 0);
+  const headId = `home-cat-${main.slug}`;
+  return (
+    <Reveal delay={delay} className="min-w-0">
+      <div role="group" aria-labelledby={headId} className="flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-card">
+        {/* Header: icon tile + name + count, "View all" opens the main category page (only when it has courses) */}
+        <div className="flex items-center gap-3 border-b border-line px-3.5 py-3 sm:px-4" style={{ background: `linear-gradient(90deg, ${color}14, transparent 75%)` }}>
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl text-white shadow-sm sm:size-11"
+            style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #08264D))` }}>
+            <Icon name={main.icon} className="size-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h3 id={headId} className="font-display text-[15px] leading-tight font-extrabold text-navy sm:text-base">{main.name}</h3>
+            <p className="mt-0.5 text-xs font-semibold" style={{ color: n > 0 ? color : undefined }}>
+              {n > 0 ? plural(n) : <span className="text-muted">Coming soon</span>}
+            </p>
+          </div>
+          {n > 0 && (
+            <Link to={categoryPath(main.slug)} aria-label={`View all ${main.name} courses`}
+              className="group inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-[13px] font-bold text-primary transition-colors hover:bg-primary-soft focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20">
+              View all<Icon name="arrowRight" className="size-4 transition-transform group-hover:translate-x-0.5" />
+            </Link>
+          )}
+        </div>
+        {subs.length > 0 ? (
+          <ul className="grid grid-cols-2 gap-2 p-2.5 sm:grid-cols-3 sm:p-3 md:grid-cols-4 lg:grid-cols-3">
+            {subs.map((c) => {
+              const sc = c.color || color;
+              const cn = courseCount(c);
+              return (
+                <li key={c.slug} className="min-w-0">
+                  <Link to={categoryPath(c.slug)} title={c.description || undefined}
+                    className="group flex h-full items-center gap-2.5 rounded-xl border border-line bg-white p-2 transition-all duration-200 hover:-translate-y-px hover:border-[color-mix(in_srgb,var(--sub)_40%,transparent)] hover:shadow-card focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20 sm:p-2.5"
+                    style={{ '--sub': sc }}>
+                    <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg transition-transform duration-200 group-hover:scale-105" style={{ backgroundColor: sc + '1A', color: sc }}>
+                      <Icon name={c.icon} className="size-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-2 text-[13px] leading-tight font-bold text-navy group-hover:text-primary">{c.name}</span>
+                      <span className="mt-0.5 block text-[11px] font-medium text-muted">{plural(cn)}</span>
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="flex flex-1 items-center gap-2.5 p-3.5 text-sm text-muted sm:p-4">
+            <Icon name={n > 0 ? "grid" : "clock"} className="size-4 shrink-0" />
+            {n > 0 ? 'Browse every course in this category.' : 'New courses in this category are coming soon.'}
+          </p>
+        )}
+      </div>
+    </Reveal>
   );
 }
 
@@ -738,7 +787,7 @@ function CtaBand({ cta, features }) {
           <div className="relative rounded-3xl bg-white p-6 text-ink shadow-[0_30px_60px_-25px_rgb(0_0_0/0.6)] sm:p-8">
             <span aria-hidden="true" className="absolute -top-3 left-8 rounded-full bg-gold px-3 py-1 font-display text-[11px] font-extrabold tracking-wide text-navy uppercase shadow">Free counselling</span>
             <p className="font-display text-xl font-extrabold text-navy sm:text-2xl">{cta.form_title || 'Request a free callback'}</p>
-            <p className="mt-1 mb-5 text-sm text-muted">Tell us your target exam and our counsellor will call you back.</p>
+            <p className="mt-1 mb-5 text-sm text-muted">Tell us the exam or course you are interested in and our counsellor will call you back.</p>
             <EnquiryForm source="home_cta" compact idPrefix="home-cta" />
           </div>
         </div>

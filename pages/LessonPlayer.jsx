@@ -88,7 +88,7 @@ export default function LessonPlayer() {
             <span className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold ring-1 ring-white/20">Staff view · all lessons unlocked · progress not saved</span>
           ) : (
             <Link to={enrolHref(course, viewer)} className="btn-gold btn-sm">
-              <Icon name="lock" className="size-3.5" />{viewer.enrolment_status === 'expired' ? 'Renew access' : `Enroll to unlock ${plural(counts.locked ?? flat.filter((l) => l.locked).length, 'lesson')}`}
+              <Icon name="lock" className="size-3.5" />{viewer.enrolment_status === 'expired' ? 'Renew access' : `${course.admission === 'enquiry' ? 'Apply to unlock' : 'Enroll to unlock'} ${plural(counts.locked ?? flat.filter((l) => l.locked).length, 'lesson')}`}
             </Link>
           )}
         </div>
@@ -159,8 +159,9 @@ export default function LessonPlayer() {
   );
 }
 
-/** Where "Enrol" goes: paid → checkout (login handled there), free → the course page's enrol button. */
+/** Where "Enrol" goes: Apply Now-only courses → the course page's Apply Now form; paid → checkout (login handled there); free → the course page's enrol button. */
 function enrolHref(course, viewer) {
+  if (course.admission === 'enquiry') return `/courses/${course.slug}#enquire`;
   if (course.is_free) return `/courses/${course.slug}`;
   return viewer.logged_in ? `/checkout/${course.slug}` : `/login?next=${encodeURIComponent(`/checkout/${course.slug}`)}`;
 }
@@ -255,7 +256,7 @@ function LockPanel({ course, viewer, lesson, flat, onPick }) {
           <Price course={course} size="lg" />
           <div className="flex flex-wrap gap-2">
             {!viewer.logged_in && <Link to={`/login?next=${encodeURIComponent(location.pathname)}`} className="btn-light">Log in</Link>}
-            <Link to={enrolHref(course, viewer)} className="btn-primary">{expired ? 'Renew access' : course.is_free ? 'Enroll free' : 'Enroll now'}<Icon name="arrowRight" className="size-4" /></Link>
+            <Link to={enrolHref(course, viewer)} className="btn-primary">{expired ? 'Renew access' : course.admission === 'enquiry' ? 'Apply Now' : course.is_free ? 'Enroll free' : 'Enroll now'}<Icon name="arrowRight" className="size-4" /></Link>
           </div>
         </div>
         <Link to={`/courses/${course.slug}`} className="mt-3 inline-block text-sm font-semibold text-primary hover:underline">See everything in this course</Link>
@@ -371,7 +372,7 @@ function LessonView({ id, canTrack, staff, guest, course, onComplete, upNext, on
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {error.status === 401 && <Link to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} className="btn-light">Log in</Link>}
           <Link to={enrolHref(course, { logged_in: error.status !== 401 })} className="btn-primary">
-            {expired ? 'Renew access' : course.is_free ? 'Enroll free' : 'Enroll now'}<Icon name="arrowRight" className="size-4" />
+            {expired ? 'Renew access' : course.admission === 'enquiry' ? 'Apply Now' : course.is_free ? 'Enroll free' : 'Enroll now'}<Icon name="arrowRight" className="size-4" />
           </Link>
           <Link to={`/courses/${course.slug}`} className="btn-light">View course</Link>
         </div>

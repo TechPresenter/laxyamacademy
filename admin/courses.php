@@ -8,7 +8,24 @@ require __DIR__ . '/../includes/admin-crud.php';
 require_once APP_ROOT . '/includes/catalog.php';
 require_once APP_ROOT . '/includes/course-workspace.php';
 
-$categories = fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order, name');
+// Courses sit in a sub-category ("Government Exam Preparation › SSC", "Skill Development › English Speaking"):
+// the form offers categories without sub-categories only; the list filters by main category and/or sub-category.
+// When editing, the course's CURRENT category stays in the list even if it has since got sub-categories,
+// so saving never silently moves the course (before_save then asks for a sub-category).
+$categories = function (): array {
+    $opts = course_category_options(true);
+    $id = (int) ($_GET['id'] ?? 0);
+    $cur = $id ? (int) db_value('SELECT category_id FROM courses WHERE id = ?', [$id]) : 0;
+    if ($cur && !isset($opts[$cur])) {
+        $all = course_category_options();
+        $opts = [$cur => ($all[$cur] ?? 'Current category') . ' (has sub-categories: choose one)'] + $opts;
+    }
+    return $opts;
+};
+$mainCategories = fn() => options_from('SELECT id, name AS label FROM course_categories WHERE parent_id IS NULL ORDER BY sort_order, name');
+$mainFilterId = ctype_digit((string) ($_GET['main'] ?? '')) ? (int) $_GET['main'] : 0;
+$mainFilterSlug = $mainFilterId ? db_value('SELECT slug FROM course_categories WHERE id = ? AND parent_id IS NULL', [$mainFilterId]) : null;
+$subCategories = fn() => course_category_options(true, $mainFilterSlug ? (string) $mainFilterSlug : null);
 $instructors = fn() => options_from("SELECT id, name AS label FROM instructors WHERE status = 'active' ORDER BY name");
 // A course can never be its own prerequisite, so the course being edited is not offered.
 $editingId = (int) ($_GET['id'] ?? 0);
@@ -257,7 +274,8 @@ function course_thumb_cell(array $r): string
 /** Course cell: thumbnail + title (2 lines max) + category / type / badges underneath. */
 function course_title_cell(array $r): string
 {
-    $meta = '<span><span class="d1-dot" style="background:' . e($r['category_color'] ?: '#0B63F6') . '"></span>' . e($r['category_name']) . '</span>'
+    $meta = '<span><span class="d1-dot" style="background:' . e($r['category_color'] ?: '#0B63F6') . '"></span>'
+        . (!empty($r['category_parent_name']) ? '<span class="muted">' . e($r['category_parent_name']) . ' › </span>' : '') . e($r['category_name']) . '</span>'
         . '<span>' . e(COURSE_TYPE_LABELS[$r['course_type']] ?? ucfirst((string) $r['course_type'])) . '</span>'
         . (course_enquiry_only($r) ? '<span title="Admission through the Apply Now form only, no online payment">Apply Now only</span>' : '')
         . (!empty($r['academic_session']) ? '<span class="badge b-blue" title="Batch for academic session ' . e($r['academic_session']) . '">Batch ' . e($r['academic_session']) . '</span>' : '')
@@ -287,8 +305,8 @@ crud([
     'permission' => 'courses.view',
     'manage_permission' => 'courses.manage',
     'active' => 'courses',
-    'from' => 'courses t JOIN course_categories cat ON cat.id = t.category_id',
-    'select' => "t.*, cat.name AS category_name, cat.color AS category_color,
+    'from' => 'courses t JOIN course_categories cat ON cat.id = t.category_id LEFT JOIN course_categories cp ON cp.id = cat.parent_id',
+    'select' => "t.*, cat.name AS category_name, cat.color AS category_color, cp.name AS category_parent_name,
         (SELECT COUNT(*) FROM lessons l WHERE l.course_id = t.id) AS lesson_count,
         (SELECT COUNT(*) FROM lessons l WHERE l.course_id = t.id AND l.is_preview = 1 AND l.status = 'published') AS preview_count,
         (SELECT COUNT(*) FROM course_enrolments e WHERE e.course_id = t.id AND e.status = 'active') AS enrol_count",
@@ -304,15 +322,19 @@ crud([
     'search' => ['t.title', 't.slug', 't.subtitle'],
     'filters' => [
         'status' => ['col' => 't.status', 'label' => 'Statuses', 'options' => ['published' => 'Published', 'draft' => 'Draft', 'archived' => 'Archived']],
-        'category' => ['col' => 't.category_id', 'label' => 'Categories', 'options' => $categories],
+        // Main category: the course's sub-category belongs to it (or, for a main without sub-categories, is it).
+        // The chosen value is one of the option keys (an id), written as a quoted number: no text literal is compared.
+        'main' => ['col' => 'COALESCE(cat.parent_id, cat.id)', 'label' => 'Main categories', 'all_label' => 'All main categories', 'options' => $mainCategories],
+        'category' => ['col' => 't.category_id', 'label' => 'Sub-categories', 'all_label' => 'All sub-categories', 'options' => $subCategories],
         'type' => ['col' => 't.course_type', 'label' => 'Types', 'options' => $typeOptions],
         ...($batches ? ['batch' => ['col' => 't.academic_session', 'label' => 'Batches', 'options' => $batchChoices]] : []),
     ],
     'columns' => [
         'title' => ['Course', 'course_title_cell'],
         'price' => ['Price', fn($r) => '<div class="d1-num">' . ($r['course_type'] === 'free' ? '<span class="badge b-green">Free</span>'
+            : (course_fee_on_request($r) ? '<span class="badge" title="Apply Now only, no price: the website shows “Fee on request”">Fee on request</span>'
             : '<strong>' . e(money($r['discount_price'] ?? $r['price'])) . '</strong>' . ($r['discount_price'] !== null ? '<small><s>' . e(money($r['price'])) . '</s></small>' : '')
-                . (!empty($r['offer_ends_at']) && $r['discount_price'] !== null ? '<small>' . (strtotime($r['offer_ends_at']) < time() ? 'Offer ended ' : 'Offer till ') . e(fmt_dt($r['offer_ends_at'], 'j M Y')) . '</small>' : '')) . '</div>'],
+                . (!empty($r['offer_ends_at']) && $r['discount_price'] !== null ? '<small>' . (strtotime($r['offer_ends_at']) < time() ? 'Offer ended ' : 'Offer till ') . e(fmt_dt($r['offer_ends_at'], 'j M Y')) . '</small>' : ''))) . '</div>'],
         'lesson_count' => ['Lessons', fn($r) => '<div class="d1-num">' . (int) $r['lesson_count'] . ' lesson' . ((int) $r['lesson_count'] === 1 ? '' : 's')
             . ((int) $r['preview_count'] ? '<small>' . (int) $r['preview_count'] . ' free preview' . ((int) $r['preview_count'] === 1 ? '' : 's') . '</small>' : '') . '</div>'],
         'enrol_count' => ['Students', fn($r) => '<span class="d1-num">' . number_format((int) $r['enrol_count']) . '</span>'],
@@ -327,11 +349,16 @@ crud([
     'can_delete' => fn($r) => (int) ($r['enrol_count'] ?? db_value("SELECT COUNT(*) FROM course_enrolments WHERE course_id = ? AND status = 'active'", [$r['id']])) === 0
         && !db_value('SELECT 1 FROM order_items WHERE course_id = ? LIMIT 1', [$r['id']]),
     'before_save' => function (array $d, ?array $old) {
+        // Courses belong to a sub-category: a main category that has sub-categories cannot hold courses itself.
+        if (db_value('SELECT 1 FROM course_categories WHERE parent_id = ? LIMIT 1', [$d['category_id']])) {
+            throw new CrudError(['category_id' => 'Choose a sub-category (e.g. Government Exam Preparation › SSC), not the main category.']);
+        }
         if ($d['course_type'] === 'free') {
             $d['price'] = 0;
             $d['discount_price'] = null;
-        } elseif ((float) $d['price'] <= 0) {
-            throw new CrudError(['price' => 'Paid courses need a price above zero (or choose the Free type).']);
+        } elseif ((float) $d['price'] <= 0 && ($d['admission_mode'] ?? 'online') !== 'enquiry') {
+            // Apply Now-only courses may keep 0 = "Fee on request" (the counsellor shares the fee); never shown as Free.
+            throw new CrudError(['price' => 'Courses with online payment need a price above zero (or choose the Free type). Apply Now-only courses may stay at 0 = Fee on request.']);
         }
         if ($d['discount_price'] !== null && $d['discount_price'] >= $d['price']) {
             throw new CrudError(['discount_price' => 'Sale price must be lower than the list price.']);
@@ -381,7 +408,8 @@ crud([
         'slug' => ['label' => 'Slug (URL)', 'type' => 'slug', 'from' => 'title', 'required' => true, 'unique' => true,
             'hint' => 'The web address: laxyamacademy.com/courses/<slug>. Filled in from the title.'],
         'subtitle' => ['label' => 'Subtitle', 'max' => 200, 'placeholder' => 'e.g. IBPS | SBI | RBI'],
-        'category_id' => ['label' => 'Category', 'type' => 'select', 'options' => $categories, 'required' => true],
+        'category_id' => ['label' => 'Category', 'type' => 'select', 'options' => $categories, 'required' => true,
+            'hint' => 'Main category › sub-category. Courses always sit in a sub-category; add new ones in Course Categories.'],
         'course_type' => ['label' => 'Course type', 'type' => 'select', 'required' => true, 'default' => 'hybrid', 'options' => $typeOptions,
             'hint' => $extras ? 'Offline Classes = classroom batches at the centre.' : null],
         'instructor_id' => ['label' => 'Faculty', 'type' => 'select', 'options' => $instructors],
@@ -396,7 +424,8 @@ crud([
         ...($extras ? ['admission_mode' => ['label' => 'How students join', 'type' => 'select', 'required' => true, 'default' => 'online', 'full' => true,
             'options' => fn() => array_intersect_key(COURSE_ADMISSION_LABELS, array_flip(course_admission_modes())),
             'hint' => 'Online payment needs the payment gateway keys in SEO & Integrations → Keys & Credentials. Apply Now forms arrive in Leads → Enquiries.']] : []),
-        'price' => ['label' => 'List price (₹)', 'type' => 'money', 'min' => 0, 'default' => 0, 'required' => true],
+        'price' => ['label' => 'List price (₹)', 'type' => 'money', 'min' => 0, 'default' => 0, 'required' => true,
+            'hint' => $extras ? '0 with “Apply Now” only = Fee on request (the website never shows it as Free).' : null],
         'discount_price' => ['label' => 'Sale price (₹, optional)', 'type' => 'money', 'min' => 0, 'hint' => 'The price students pay while the offer runs. Blank = the list price.'],
         ...($extras ? [
             'offer_starts_at' => ['label' => 'Offer starts (optional)', 'type' => 'datetime', 'hint' => 'Blank = the offer is already running.'],

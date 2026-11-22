@@ -94,8 +94,10 @@ if (can('enquiries.view')) {
 }
 if (can('courses.view')) {
     $add('Courses', 'book', array_map(fn($r) => [
-        'title' => $r['title'], 'sub' => $r['category'] ?? 'Course', 'url' => admin_url('courses.php?action=edit&id=' . (int) $r['id']), 'badge' => ucfirst($r['status']),
-    ], $rows('SELECT c.id, c.title, c.status, cat.name AS category FROM courses c LEFT JOIN course_categories cat ON cat.id = c.category_id
+        // "Main › Sub", e.g. "Skill Development › English Speaking"
+        'title' => $r['title'], 'sub' => $r['category'] !== null ? ($r['main_category'] !== null ? $r['main_category'] . ' › ' : '') . $r['category'] : 'Course',
+        'url' => admin_url('courses.php?action=edit&id=' . (int) $r['id']), 'badge' => ucfirst($r['status']),
+    ], $rows('SELECT c.id, c.title, c.status, cat.name AS category, cp.name AS main_category FROM courses c LEFT JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories cp ON cp.id = cat.parent_id
               WHERE c.title LIKE ? OR c.slug LIKE ? ORDER BY c.id DESC LIMIT 5', [$like, $like])));
 }
 if (can('exams.manage')) {

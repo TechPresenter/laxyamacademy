@@ -174,14 +174,22 @@ $revenue = [];
 foreach ($monthKeys as $k => $label) {
     $revenue[$label] = (float) ($revMonth[$k] ?? 0);
 }
-// Top-level category (subcategories roll up to their parent). Counted per top-level id in a
-// derived table, then the name/colour are joined: valid under MySQL 8's ONLY_FULL_GROUP_BY.
-$catEnrol = db_all("SELECT tc.name AS label, tc.color AS color, x.n
-    FROM (SELECT COALESCE(p.id, cat.id) AS top_id, COUNT(*) AS n
-          FROM course_enrolments e JOIN courses c ON c.id = e.course_id JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories p ON p.id = cat.parent_id
-          WHERE e.status = 'active' GROUP BY COALESCE(p.id, cat.id)) x
-    JOIN course_categories tc ON tc.id = x.top_id
-    ORDER BY x.n DESC, tc.sort_order, tc.name");
+// Per sub-category (SSC, Banking, English Speaking …; courses sit in a sub-category). Counted per category id in a
+// derived table, then the names/colours are joined: valid under MySQL 8's ONLY_FULL_GROUP_BY. main = its main category.
+$catEnrol = db_all("SELECT sc.name AS label, sc.color AS color, COALESCE(pc.name, sc.name) AS main, x.n
+    FROM (SELECT c.category_id AS cid, COUNT(*) AS n
+          FROM course_enrolments e JOIN courses c ON c.id = e.course_id
+          WHERE e.status = 'active' GROUP BY c.category_id) x
+    JOIN course_categories sc ON sc.id = x.cid LEFT JOIN course_categories pc ON pc.id = sc.parent_id
+    ORDER BY x.n DESC, COALESCE(pc.sort_order, sc.sort_order), sc.sort_order, sc.name");
+/** "Government Exam Preparation 12 · Skill Development 3": the main-category split of rows with main + n. */
+$mainSplit = function (array $rows): string {
+    $sum = [];
+    foreach ($rows as $r) {
+        $sum[$r['main']] = ($sum[$r['main']] ?? 0) + (int) $r['n'];
+    }
+    return implode(' · ', array_map(fn($k, $v) => $k . ' ' . number_format($v), array_keys($sum), $sum));
+};
 
 // ---------------- Lists ----------------
 $activity = can('logs.view') ? db_all('SELECT a.action, a.entity_type, a.entity_id, a.created_at, u.name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 7') : [];
@@ -212,7 +220,7 @@ if ($canJobs) {
 }
 usort($events, fn($a, $b) => strcmp($a[0], $b[0]));
 $events = array_slice($events, 0, 6);
-$topCourses = db_all("SELECT c.title, COALESCE(p.color, cat.color) AS color, COUNT(*) AS n FROM course_enrolments e JOIN courses c ON c.id = e.course_id
+$topCourses = db_all("SELECT c.title, COALESCE(cat.color, p.color) AS color, COUNT(*) AS n FROM course_enrolments e JOIN courses c ON c.id = e.course_id
     JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories p ON p.id = cat.parent_id
     WHERE e.enrolled_at BETWEEN ? AND ? GROUP BY c.id ORDER BY n DESC LIMIT 5", [$f, $t]);
 $growthMonths = last_months(12);
@@ -228,13 +236,13 @@ if ($canUsers) {
 }
 $sources = $canEnq ? db_all("SELECT source, COUNT(*) AS n FROM enquiries WHERE status <> 'spam' AND created_at BETWEEN ? AND ? GROUP BY source ORDER BY n DESC", [$f, $t]) : [];
 $sourceLabels = ['contact_form' => 'Contact form', 'course_page' => 'Course page', 'callback' => 'Callback request', 'careers' => 'Careers page', 'hero_card' => 'Homepage form', 'api' => 'API / integration', 'other' => 'Other'];
-// Same ONLY_FULL_GROUP_BY-safe shape as $catEnrol; ties keep the admin category order.
-$catCourses = db_all("SELECT tc.name AS label, tc.color AS color, x.n
-    FROM (SELECT COALESCE(p.id, cat.id) AS top_id, COUNT(*) AS n
-          FROM courses c JOIN course_categories cat ON cat.id = c.category_id LEFT JOIN course_categories p ON p.id = cat.parent_id
-          WHERE c.status = 'published' GROUP BY COALESCE(p.id, cat.id)) x
-    JOIN course_categories tc ON tc.id = x.top_id
-    ORDER BY x.n DESC, tc.sort_order, tc.name LIMIT 6");
+// Same ONLY_FULL_GROUP_BY-safe shape as $catEnrol (per sub-category); ties keep the catalogue order.
+$catCourses = db_all("SELECT sc.id, sc.name AS label, sc.color AS color, COALESCE(pc.name, sc.name) AS main, x.n
+    FROM (SELECT c.category_id AS cid, COUNT(*) AS n FROM courses c WHERE c.status = 'published' GROUP BY c.category_id) x
+    JOIN course_categories sc ON sc.id = x.cid LEFT JOIN course_categories pc ON pc.id = sc.parent_id
+    ORDER BY x.n DESC, COALESCE(pc.sort_order, sc.sort_order), sc.sort_order, sc.name");
+$catCoursesSplit = $mainSplit($catCourses);
+$catCourses = array_slice($catCourses, 0, 8);
 $perf = db_all("SELECT e.title, COUNT(*) AS n, AVG(a.score / NULLIF(e.total_marks, 0) * 100) AS pct FROM exam_attempts a JOIN exams e ON e.id = a.exam_id
     WHERE a.status <> 'in_progress' AND a.submitted_at BETWEEN ? AND ? GROUP BY e.id ORDER BY n DESC LIMIT 5", [$f, $t]);
 $pipeline = $canJobs ? array_column(db_all('SELECT status, COUNT(*) AS n FROM job_applications GROUP BY status'), 'n', 'status') : [];
@@ -475,12 +483,12 @@ if (can('settings.manage')) {
 
 <div class="db-row <?= $canEnq ? 'r2' : '' ?>">
   <div class="card db-card acc-indigo">
-    <?= card_head('Enrolments by Category', 'Active students by exam category', 'chart', 't-indigo') ?>
+    <?= card_head('Enrolments by Category', $catEnrol ? 'Active students · ' . $mainSplit($catEnrol) : 'Active students by course category', 'chart', 't-indigo') ?>
     <div class="body">
       <?php if ($catEnrol): ?>
         <?= donut_chart(array_map(fn($r, $i) => [$r['label'], (int) $r['n'], $r['color'] ?: DASH_COLORS[$i % count(DASH_COLORS)]], $catEnrol, array_keys($catEnrol)), 'Active enrolments by category', 'enrolled') ?>
       <?php else: ?>
-        <?= dash_empty('chart', 'No active students yet', 'When students enrol, you will see how they split across UPSC, SSC, Banking and other categories.') ?>
+        <?= dash_empty('chart', 'No active students yet', 'When students enrol, you will see how they split across SSC, Banking, English Speaking and the other course categories.') ?>
       <?php endif; ?>
     </div>
   </div>
@@ -602,11 +610,11 @@ if (can('settings.manage')) {
 
 <div class="db-row r3">
   <div class="card db-card acc-teal">
-    <?= card_head('Courses by Category', 'Published courses', 'book', 't-teal', can('courses.view') ? '<a class="btn-xs" href="categories.php">Categories ' . icon('right') . '</a>' : '') ?>
+    <?= card_head('Courses by Category', $catCourses ? 'Published · ' . $catCoursesSplit : 'Published courses', 'book', 't-teal', can('courses.view') ? '<a class="btn-xs" href="categories.php">Categories ' . icon('right') . '</a>' : '') ?>
     <div class="body">
       <?php if ($catCourses): $max = max(array_column($catCourses, 'n')); ?><ul class="db-bars">
         <?php foreach ($catCourses as $i => $c): ?>
-        <li><div class="row"><span><?= e($c['label']) ?></span><b><?= (int) $c['n'] ?></b></div><div class="bar"><i style="width:<?= round($c['n'] / $max * 100) ?>%;--c:<?= e($c['color'] ?: DASH_COLORS[$i % count(DASH_COLORS)]) ?>"></i></div></li>
+        <li><div class="row"><span title="<?= e($c['main'] . ' › ' . $c['label']) ?>"><?= can('courses.view') ? '<a href="courses.php?category=' . (int) $c['id'] . '">' . e($c['label']) . '</a>' : e($c['label']) ?></span><b><?= (int) $c['n'] ?></b></div><div class="bar"><i style="width:<?= round($c['n'] / $max * 100) ?>%;--c:<?= e($c['color'] ?: DASH_COLORS[$i % count(DASH_COLORS)]) ?>"></i></div></li>
         <?php endforeach; ?>
       </ul><?php else: ?>
         <?= dash_empty('book', 'No published courses', 'Publish a course to see the category split.', can('courses.manage') ? 'courses.php?action=new' : null, 'Add a course') ?>

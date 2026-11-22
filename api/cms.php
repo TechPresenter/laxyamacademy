@@ -119,32 +119,21 @@ function layout_data(): array
         $social[] = ['network' => $network, 'url' => ($url !== '' && preg_match('#^https://#i', $url)) ? $url : null];
     }
 
-    // Mega menu: each top-level category with up to 4 published courses (subcategory courses roll up to their parent)
-    $allCategories = fetch_course_categories();
-    $categories = array_values(array_filter($allCategories, fn($c) => $c['parent_id'] === null));
-    $slugById = array_column($allCategories, 'slug', 'id');
-    $topSlug = [];
-    foreach ($allCategories as $c) {
-        $topSlug[$c['slug']] = $c['parent_id'] !== null ? ($slugById[$c['parent_id']] ?? $c['slug']) : $c['slug'];
-    }
-    $byCategory = [];
+    // Course menu: the MAIN categories (Government Exam Preparation, Skill Development) in order, ALWAYS
+    // listed (count 0 = "coming soon"), each with its sub-categories (count may be 0: menus show the live
+    // ones) and its published courses (sub-category courses roll up to their main category).
+    $categoryTree = course_category_tree();
+    $byMain = [];
     $allCourses = fetch_course_cards('1=1', [], 'c.is_featured DESC, c.sort_order, c.id', 100);
     foreach ($allCourses as $c) {
-        $byCategory[$topSlug[$c['category']['slug']] ?? $c['category']['slug']][] = $c;
+        $byMain[$c['category']['parent']['slug'] ?? $c['category']['slug']][] = $c;
     }
-    $mega = array_map(fn($cat) => [
-        'name' => $cat['name'],
-        'slug' => $cat['slug'],
-        'icon' => $cat['icon'],
-        'color' => $cat['color'],
-        'count' => $cat['course_count'],
-        'children' => array_values(array_map(fn($ch) => ['name' => $ch['name'], 'slug' => $ch['slug'], 'count' => $ch['course_count']],
-            array_filter($allCategories, fn($ch) => $ch['parent_id'] === $cat['id']))),
+    $mega = array_map(fn($main) => $main + [
         'courses' => array_map(fn($c) => [
-            'title' => $c['title'], 'slug' => $c['slug'], 'subtitle' => $c['subtitle'],
-            'price' => $c['price'], 'is_free' => $c['is_free'], 'badge' => $c['badge'],
-        ], array_slice($byCategory[$cat['slug']] ?? [], 0, 4)),
-    ], $categories);
+            'title' => $c['title'], 'slug' => $c['slug'], 'subtitle' => $c['subtitle'], 'category_slug' => $c['category']['slug'],
+            'price' => $c['price'], 'is_free' => $c['is_free'], 'fee_on_request' => $c['fee_on_request'], 'badge' => $c['badge'],
+        ], array_slice($byMain[$main['slug']] ?? [], 0, 24)),
+    ], $categoryTree);
 
     // Jobs menu: newest published alerts (still open) + counts by type
     $jobWhere = "status = 'published' AND (published_at IS NULL OR published_at <= NOW())";
@@ -216,8 +205,10 @@ function layout_data(): array
             : ['on' => false],
         'announcement' => $blocks['announcement'] ?? null,
         'footer' => $blocks['footer'] ?? null,
-        // count = published courses incl. subcategories (menus hide 0-course categories; job/registration filters list all)
-        'categories' => array_map(fn($c) => ['name' => $c['name'], 'slug' => $c['slug'], 'count' => (int) $c['course_count']], $categories),
+        // Every active category in tree order (main, then its subs). main = the main category's slug for a sub,
+        // null for a main. count = published courses incl. subcategories (menus hide 0-course categories).
+        'categories' => array_map(fn($c) => ['name' => $c['name'], 'slug' => $c['slug'], 'short_name' => $c['short_name'],
+            'count' => (int) $c['course_count'], 'main' => $c['parent_slug']], fetch_course_categories()),
         'mega' => $mega,
         'footer_courses' => array_map(
             fn($c) => ['title' => $c['title'], 'slug' => $c['slug']],
@@ -287,11 +278,10 @@ function home_data(): array
             'heading' => $b['courses'],
             'items' => fetch_course_cards('1=1', [], 'c.is_featured DESC, c.sort_order, c.id', 24), // every published course (homepage slider)
         ] : null,
-        // Top-level exam categories only; count = published courses incl. subcategories
+        // The main categories (always both) with their sub-categories; count = published courses incl. subcategories
         'categories' => $on('categories') ? [
             'heading' => $b['categories'],
-            'items' => array_values(array_map(fn($c) => $c + ['count' => $c['course_count']],
-                array_filter(fetch_course_categories(), fn($c) => $c['parent_id'] === null))),
+            'items' => course_category_tree(),
         ] : null,
         'why_choose' => $b['why_choose'] ?? null,
         'stats' => $b['stats'] ?? ['items' => []],

@@ -258,7 +258,7 @@ crud([
     'search' => ['t.title', 't.slug', 't.subject'],
     'filters' => [
         'status' => ['col' => 't.status', 'label' => 'Statuses', 'options' => ['published' => 'Published', 'draft' => 'Draft', 'archived' => 'Archived']],
-        'category' => ['col' => 't.category_id', 'label' => 'Categories', 'options' => fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order, name')],
+        'category' => ['col' => 't.category_id', 'label' => 'Categories', 'options' => fn() => course_category_options()],
     ],
     'columns' => [
         'title' => ['Test', fn($r) => mt_name_cell($r, 'questions.php?exam=' . (int) $r['id'])],
@@ -336,7 +336,7 @@ crud([
             'practice' => 'Practice quiz - untimed, instant feedback per question',
         ]],
         'subject' => ['label' => 'Subject (optional)', 'max' => 80, 'placeholder' => 'e.g. Polity, Quantitative Aptitude'],
-        'category_id' => ['label' => 'Exam category', 'type' => 'select', 'options' => fn() => options_from('SELECT id, name AS label FROM course_categories ORDER BY sort_order')],
+        'category_id' => ['label' => 'Category', 'type' => 'select', 'options' => fn() => course_category_options(), 'hint' => 'Pick the exam sub-category (Main › Sub) so the test shows under that exam. A test filed under a main category shows only under the main category (and in the full list).'],
         'course_id' => ['label' => 'Linked course', 'type' => 'select', 'options' => fn() => options_from('SELECT id, title AS label FROM courses ORDER BY title')],
         'access_type' => ['label' => 'Who can attempt', 'type' => 'select', 'required' => true, 'default' => 'registered', 'options' => [
             'free' => 'Free - any logged-in student (shown as Free)',

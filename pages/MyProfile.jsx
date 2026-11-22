@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { api, apiUrl, formatDate } from '../js/api.js';
 import { useAuth } from '../js/auth.jsx';
 import { Alert, ErrorState, Field, Icon, Skeleton, Spinner, useApi, useSite } from '../js/components.jsx';
-import { Busy } from '../js/account/AuthLayout.jsx';
+import { Busy, groupByMain } from '../js/account/AuthLayout.jsx';
 import { OtpFlow, useLoginOptions } from '../js/account/SocialLogin.jsx';
 import { DashTitle, Panel, Pill, RowLink, Toggle } from '../js/account/ui.jsx';
 import { Modal } from '../js/home/media.jsx';
 
-const GOALS = ['Clear prelims this year', 'Build strong basics', 'Improve mock test scores', 'Crack the interview', 'Revise current affairs'];
+const GOALS = ['Clear prelims this year', 'Build strong basics', 'Improve mock test scores', 'Crack the interview', 'Revise current affairs', 'Speak English with confidence', 'Improve communication skills'];
 // [key, label, icon, what it controls]. Saved with POST students.php?action=preferences:
 // class_reminders → notify_class_reminders (its own switch, not affected by "Email updates");
 // the rest → notify_prefs.<key>, which the mailer checks for these templates (includes/notify.php):
@@ -43,7 +43,7 @@ export default function MyProfile() {
 
   return (
     <>
-      <DashTitle title="My Profile" icon="user" subtitle="Manage your details, exam preferences and notifications." />
+      <DashTitle title="My Profile" icon="user" subtitle="Manage your details, learning preferences and notifications." />
       <div className="grid gap-5 xl:grid-cols-[1.05fr_1fr]">
         <ProfileInfo data={data} onSaved={onSaved} />
         <ExamPreferences data={data} onSaved={onSaved} />
@@ -252,6 +252,15 @@ function ExamPreferences({ data, onSaved }) {
   const [lang, setLang] = useState(p.preferred_language);
   const [goal, setGoal] = useState(p.study_goal || '');
   const [state, setState] = useState(null);
+  const { data: site } = useSite();
+  // Sub-categories grouped under their main (profile payload key `main`); live course counts come from the
+  // layout, and saved choices stay visible even if their category has no course right now.
+  const layoutCats = site?.categories || [];
+  const counts = new Map(layoutCats.map((c) => [c.slug, Number(c.count) || 0]));
+  // An older profile payload without `main`: take each slug's main from the layout list
+  const mainOf = new Map(layoutCats.filter((c) => 'main' in c).map((c) => [c.slug, c.main]));
+  const cats = (data.categories || []).map((c) => ('main' in c || !mainOf.has(c.slug) ? c : { ...c, main: mainOf.get(c.slug) }));
+  const groups = groupByMain(cats, { counts, keep: [...p.exam_preferences, ...prefs] });
   const dirty = JSON.stringify([...prefs].sort()) !== JSON.stringify([...p.exam_preferences].sort()) || lang !== p.preferred_language || goal !== (p.study_goal || '');
   const toggle = (slug) => { setState(null); setPrefs((x) => (x.includes(slug) ? x.filter((s) => s !== slug) : [...x, slug])); };
   const save = async () => {
@@ -270,27 +279,34 @@ function ExamPreferences({ data, onSaved }) {
     }
   };
   return (
-    <Panel title="Exam preferences" icon="target" subtitle="Used to personalise courses, tests and alerts for you." className="h-full"
+    <Panel title="Learning preferences" icon="target" subtitle="Used to personalise courses, tests and alerts for you." className="h-full"
       action={dirty && <button type="button" onClick={save} disabled={state === 'saving'} className="btn-primary btn-sm">{state === 'saving' ? <><Busy /> Saving…</> : 'Save'}</button>}>
       {state === 'saved' && !dirty && <Alert type="success" className="mb-3">Preferences saved.</Alert>}
       {state && !['saving', 'saved'].includes(state) && <Alert className="mb-3">{state === 'error' ? 'Could not save. Please try again.' : state}</Alert>}
       <div className="grid gap-5 sm:grid-cols-[1.6fr_1fr] xl:grid-cols-1 2xl:grid-cols-[1.6fr_1fr]">
         <fieldset className="min-w-0">
-          <legend className="mb-2 text-sm font-semibold text-ink">Preparing for</legend>
-          {data.categories.length ? (
-            <div className="flex flex-wrap gap-2">
-              {data.categories.map((c) => {
-                const on = prefs.includes(c.slug);
-                return (
-                  <button key={c.slug} type="button" onClick={() => toggle(c.slug)} aria-pressed={on}
-                    className={'flex items-center gap-2 rounded-xl border px-3 py-2 text-sm transition-colors ' + (on ? 'border-primary bg-primary-soft font-semibold text-primary' : 'border-line bg-white text-ink hover:border-primary')}>
-                    <span className={'grid size-4 place-items-center rounded-full ' + (on ? 'bg-primary text-white' : 'border border-line')}>{on && <Icon name="check" className="size-3" strokeWidth={3} />}</span>
-                    {c.name}
-                  </button>
-                );
-              })}
+          <legend className="mb-2 text-sm font-semibold text-ink">Interested in</legend>
+          {groups.length ? (
+            <div className="space-y-3">
+              {groups.map((g) => (
+                <div key={g.slug || 'all'} role="group" aria-labelledby={g.name ? `pref-group-${g.slug}` : undefined}>
+                  {g.name && <p id={`pref-group-${g.slug}`} className="mb-1.5 text-[11px] font-bold tracking-wide text-muted uppercase">{g.name}</p>}
+                  <div className="flex flex-wrap gap-1.5">
+                    {g.items.map((c) => {
+                      const on = prefs.includes(c.slug);
+                      return (
+                        <button key={c.slug} type="button" onClick={() => toggle(c.slug)} aria-pressed={on}
+                          className={'flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/20 ' + (on ? 'border-primary bg-primary-soft font-semibold text-primary' : 'border-line bg-white text-ink hover:border-primary')}>
+                          <span className={'grid size-4 shrink-0 place-items-center rounded-full ' + (on ? 'bg-primary text-white' : 'border border-line')}>{on && <Icon name="check" className="size-3" strokeWidth={3} />}</span>
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
-          ) : <p className="text-sm text-muted">Exam categories will appear here once the academy publishes them.</p>}
+          ) : <p className="text-sm text-muted">Course categories will appear here once the academy publishes them.</p>}
         </fieldset>
         <div className="min-w-0 space-y-5 sm:border-l sm:border-line sm:pl-5 xl:border-0 xl:pl-0 2xl:border-l 2xl:pl-5">
           <fieldset>

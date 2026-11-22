@@ -228,7 +228,7 @@ export function CourseRow({ course }) {
           <div className="flex gap-2">
             <Link to={url} className="btn-light btn-sm py-2.5">View details</Link>
             {course.admission === 'enquiry'
-              ? <Link to={`${url}#enquire`} className="btn-primary btn-sm py-2.5">Enquire Now</Link>
+              ? <Link to={`${url}#enquire`} data-track="apply_click" className="btn-primary btn-sm py-2.5">Apply Now</Link>
               : <Link to={`/checkout/${course.slug}`} className="btn-primary btn-sm py-2.5">{course.is_free ? 'Enroll Free' : 'Enroll Now'}</Link>}
           </div>
         </div>

@@ -11,11 +11,39 @@ const BENEFITS = [
   ['bell', 'Results & alerts', 'Test results, class reminders and announcements.'],
   ['badge', 'Course certificates', 'Earn a certificate when you complete a course.'],
 ];
-const EXAMS = ['UPSC', 'SSC', 'Banking', 'State PSC', 'Railway', 'Defence', 'Teaching', 'Police'];
+// Shown only until the layout payload arrives
+const EXAMS = ['SSC', 'Banking', 'Railway', 'Police', 'English Speaking', 'Communication', 'Interview Prep', 'Public Speaking'];
+
+/**
+ * Interest / preference chips: sub-categories grouped under their MAIN category
+ * (Government Exam Preparation, Skill Development). Stored values stay sub slugs ('ssc', 'english-speaking').
+ * categories: flat [{slug, name, short_name?, main, count?}] from the layout (`site.categories`) or the
+ * student profile payload; main = the main's slug for a sub, null for a main.
+ * counts: optional Map slug → live course count, for payloads without `count`.
+ * keep: slugs shown even without a live course (e.g. already saved preferences).
+ * Returns [{slug, name, items: [sub, …]}]; a payload without `main` keys (older backend) gives one unnamed group.
+ */
+export function groupByMain(categories, { counts = null, keep = [] } = {}) {
+  const list = (categories || []).filter((c) => c?.slug);
+  const live = (c) => {
+    if (keep.includes(c.slug)) return true;
+    if (counts?.size) return (counts.get(c.slug) || 0) > 0;
+    return c.count === undefined || c.count === null || Number(c.count) > 0;
+  };
+  if (!list.some((c) => 'main' in c)) {
+    const items = list.filter((c) => !c.parent_id && live(c));
+    return items.length ? [{ slug: '', name: '', items }] : [];
+  }
+  return list.filter((c) => !c.main)
+    .map((m) => ({ slug: m.slug, name: m.name, items: list.filter((c) => c.main === m.slug && live(c)) }))
+    .filter((g) => g.items.length > 0);
+}
 
 export default function AuthLayout({ title, subtitle, icon = 'user', children, footer, aside }) {
   const { data: site } = useSite();
-  const cats = (site?.categories || []).filter((c) => !c.parent_id).slice(0, 8);
+  // A few live sub-categories from each main (4 + 4), so both government exams and skills show
+  const groups = groupByMain(site?.categories);
+  const cats = groups.flatMap((g) => g.items.slice(0, Math.ceil(8 / groups.length)));
   return (
     <section className="relative isolate overflow-hidden bg-mesh">
       <div aria-hidden="true" className="dot-grid-dark absolute inset-0 -z-10 [mask-image:radial-gradient(circle_at_70%_40%,black,transparent_70%)]" />
@@ -42,9 +70,9 @@ export default function AuthLayout({ title, subtitle, icon = 'user', children, f
               ))}
             </ul>
             <div className="mt-auto pt-10">
-              <p className="text-xs font-bold tracking-[0.16em] text-white/50 uppercase">Prepare for</p>
+              <p className="text-xs font-bold tracking-[0.16em] text-white/50 uppercase">Prepare &amp; learn</p>
               <ul className="mt-3 flex flex-wrap gap-2">
-                {(cats.length ? cats.map((c) => c.name) : EXAMS).map((n) => (
+                {(cats.length ? cats.map((c) => c.short_name || c.name) : EXAMS).map((n) => (
                   <li key={n} className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-white/85">{n}</li>
                 ))}
               </ul>

@@ -5,9 +5,8 @@ import { Link } from 'react-router-dom';
 import { APP_BASE } from '../api.js';
 import { Icon, Logo, SmartLink, useSite, categoryPath } from '../components.jsx';
 import { NewsletterConsent, useNewsletterSignup } from '../home/newsletter.jsx';
-import { liveCategories } from './Header.jsx';
 import { useMediaQuery } from './overlay.js';
-import { COMPANY_FALLBACK, DEFAULT_WA_MESSAGE, tel, waLink } from './shell-data.js';
+import { COMPANY_FALLBACK, DEFAULT_WA_MESSAGE, liveChildren, tel, waLink } from './shell-data.js';
 import { SocialLinks } from './social.jsx';
 
 const POLICIES = [
@@ -85,6 +84,21 @@ function Column({ title, children, wide }) {
 
 const linkCls = 'inline-flex items-center gap-1.5 transition-all hover:translate-x-0.5 hover:text-white';
 
+/** Footer column title per main category (others use the category name). */
+const MAIN_TITLES = { 'government-exams': 'Government Exams' };
+
+/**
+ * Column layout by the number of columns shown (brand + Quick Links + one per main category with
+ * courses + Popular Courses + Contact). Phones: stacked accordions; md: 2 columns; six columns
+ * are 2 rows of 3 on lg and one row on xl.
+ */
+const GRID = {
+  6: 'lg:grid-cols-3 xl:grid-cols-[1.25fr_1fr_1fr_1fr_1fr_1.4fr] xl:gap-x-6',
+  5: 'lg:grid-cols-[1.35fr_1fr_1fr_1fr_1.5fr]',
+  4: 'lg:grid-cols-[1.4fr_1fr_1fr_1.5fr]',
+  3: 'lg:grid-cols-[1.5fr_1fr_1.5fr]',
+};
+
 export default function Footer() {
   const { data } = useSite();
   const site = data?.site || {};
@@ -105,7 +119,10 @@ export default function Footer() {
   }, []);
 
   const links = data?.footer_links?.length ? data.footer_links.map((l) => [l.url, l.label]) : DEFAULT_LINKS;
-  const exams = liveCategories(data?.categories); // only exams that have published courses
+  // One column per main category with published courses (Government Exams, Skill Development)
+  const mains = (data?.mega || []).filter((m) => m?.slug && Number(m.count) > 0);
+  const popular = data?.footer_courses?.length > 0;
+  const grid = GRID[3 + mains.length + (popular ? 1 : 0)] || GRID[6];
   const contactIcon = 'grid size-9 shrink-0 place-items-center rounded-xl text-white shadow-sm';
 
   return (
@@ -136,7 +153,7 @@ export default function Footer() {
         </div>
       </div>
 
-      <div className="footer-cols container-x -mt-2 grid gap-x-8 pb-10 md:grid-cols-2 md:gap-y-10 lg:grid-cols-[1.35fr_1fr_0.8fr_1.25fr_1.5fr]">
+      <div className={'footer-cols container-x -mt-2 grid gap-x-8 pb-10 md:grid-cols-2 md:gap-y-10 ' + grid}>
         <div className="pb-6 md:pb-0">
           <Link to="/" aria-label="Laxyam Academy home"><Logo variant="light" /></Link>
           <p className="mt-3 text-xs font-semibold tracking-wide text-white/70">CIN: {company.cin || COMPANY_FALLBACK.cin}</p>
@@ -181,14 +198,19 @@ export default function Footer() {
             {links.filter(([to]) => to !== '/resources').map(([to, label]) => <li key={to + label}><SmartLink to={to} className={linkCls}>{label}</SmartLink></li>)}
           </ul>
         </Column>
-        {exams.length > 0 && (
-          <Column title="Exams" wide={wide}>
+        {mains.map((m) => (
+          <Column key={m.slug} title={MAIN_TITLES[m.slug] || m.name} wide={wide}>
             <ul className="space-y-2.5 text-sm">
-              {exams.map((c) => <li key={c.slug}><Link to={categoryPath(c.slug)} className={linkCls}>{c.name}</Link></li>)}
+              {liveChildren(m).map((c) => <li key={c.slug}><Link to={categoryPath(c.slug)} className={linkCls}>{c.name}</Link></li>)}
+              <li>
+                <Link to={categoryPath(m.slug)} className={linkCls + ' font-bold text-gold'}>
+                  All courses<span className="sr-only"> in {m.name}</span><Icon name="arrowRight" className="size-3.5" />
+                </Link>
+              </li>
             </ul>
           </Column>
-        )}
-        {data?.footer_courses?.length > 0 && (
+        ))}
+        {popular && (
           <Column title="Popular Courses" wide={wide}>
             <ul className="space-y-2.5 text-sm">
               {data.footer_courses.map((c) => <li key={c.slug}><Link to={`/courses/${c.slug}`} className={linkCls}>{c.title}</Link></li>)}

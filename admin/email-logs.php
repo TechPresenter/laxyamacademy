@@ -1,6 +1,7 @@
 <?php
 // Email delivery log: every email the platform sends (templates, sign-up/verification/reset,
-// announcements, staff alerts) with its status, retries, a safe preview, resend and CSV export.
+// announcements, staff alerts) with its status, retries, a safe preview, resend, CSV export and delete
+// (one email, the selected ones or everything the current filters show; staff with settings.manage only).
 declare(strict_types=1);
 
 require __DIR__ . '/../includes/admin-header.php';
@@ -113,6 +114,23 @@ function email_back(): string
     return preg_match('#^email-logs\.php(\?[^\s]*)?$#', $b) ? $b : 'email-logs.php';
 }
 
+/** Deleting log rows is housekeeping for staff who manage settings (super admins always can). */
+function email_can_delete(): bool
+{
+    return can('settings.manage');
+}
+
+/**
+ * Deletes email log rows by id (and/or the current filters), never an email that is being sent right now.
+ * Returns the number of rows removed.
+ */
+function email_delete(string $where, array $params): int
+{
+    // An email in the middle of an SMTP hand-over keeps its row, so the sender can record the result.
+    $cond = ($where !== '' ? $where . ' AND ' : 'WHERE ') . "l.status <> 'sending'";
+    return db_query("DELETE l FROM email_log l {$cond}", $params)->rowCount();
+}
+
 // ------------------------------------------------------------------
 // Actions
 // ------------------------------------------------------------------
@@ -176,6 +194,34 @@ if (admin_post()) {
         audit_log('email_bulk_retry', 'email_log', null, $tally);
         flash($tally['failed'] ? 'warning' : 'success', "Retried: {$tally['sent']} sent, {$tally['failed']} failed" . ($tally['skipped'] ? ", {$tally['skipped']} written to the mail log" : '') . ($tally['ignored'] ? ", {$tally['ignored']} skipped (not failed/queued)" : '') . '.');
         redirect_to(email_back());
+    }
+    // Delete: one email (detail page or row button), the selected rows, or everything the current filters show
+    if (isset($_POST['delete']) || in_array($act, ['bulk_delete', 'delete_filtered'], true)) {
+        if (!email_can_delete()) {
+            flash('error', 'Only staff who manage settings can delete email logs.');
+            redirect_to(email_back());
+        }
+        if (isset($_POST['delete'])) {
+            $id = (int) $_POST['delete'];
+            $n = email_delete('WHERE l.id = ?', [$id]);
+            audit_log('email_log_deleted', 'email_log', $id, ['deleted' => $n]);
+            flash($n ? 'success' : 'error', $n ? "Email #{$id} deleted from the log." : "Email #{$id} was not deleted (it is being sent right now, or it is already gone).");
+            // The detail page of a deleted email no longer exists
+            redirect_to(str_contains(email_back(), 'id=') ? 'email-logs.php' : email_back());
+        }
+        if ($act === 'bulk_delete') {
+            $ids = array_slice(array_values(array_filter(array_unique(array_map('intval', (array) ($_POST['ids'] ?? []))))), 0, 500);
+            $n = $ids ? email_delete('WHERE l.id IN (' . db_placeholders(count($ids)) . ')', $ids) : 0;
+            audit_log('email_log_bulk_deleted', 'email_log', null, ['selected' => count($ids), 'deleted' => $n]);
+            flash($n ? 'success' : 'info', $n ? "Deleted {$n} email" . ($n === 1 ? '' : 's') . ' from the log' . ($n < count($ids) ? ' (emails being sent right now were kept)' : '') . '.' : 'Nothing was deleted.');
+            redirect_to(email_back());
+        }
+        // delete_filtered: the form posts to the list URL, so $_GET holds the filters on screen
+        [$fWhere, $fParams] = email_filters();
+        $n = email_delete($fWhere, $fParams);
+        audit_log('email_log_filtered_deleted', 'email_log', null, ['filters' => array_intersect_key($_GET, array_flip(['status', 'template', 'from', 'to', 'q'])), 'deleted' => $n]);
+        flash($n ? 'success' : 'info', $n ? "Deleted {$n} email" . ($n === 1 ? '' : 's') . ' from the log.' : 'Nothing was deleted.');
+        redirect_to('email-logs.php');
     }
     if ($act === 'process') {
         $r = process_email_queue(50);
@@ -254,6 +300,7 @@ if ($id) {
             <?php if (in_array($r['status'], ['failed', 'queued'], true)): ?><button class="btn btn-primary btn-sm" form="rowact" name="retry" value="<?= $id ?>"><?= icon('history') ?> Retry now</button><?php endif; ?>
             <?php if (!$sensitive): ?><button class="btn btn-light btn-sm" form="rowact" name="resend" value="<?= $id ?>" data-confirm="Send a new copy of this email to <?= e($r['to_email']) ?>?"><?= icon('mail') ?> Resend</button><?php endif; ?>
             <a class="btn btn-light btn-sm" href="email-logs.php"><?= icon('arrow') ?> All emails</a>
+            <?php if (email_can_delete() && $r['status'] !== 'sending'): ?><button class="btn btn-danger btn-sm" form="rowact" name="delete" value="<?= $id ?>" data-confirm="Delete email #<?= $id ?> from the log? This cannot be undone."><?= icon('trash') ?> Delete</button><?php endif; ?>
           </div>
           <?php if ($sensitive): ?><p class="muted" style="font-size:12px;margin-top:12px">One-time links are hidden in this preview and this email cannot be re-sent; the student can request a fresh link from the website.</p><?php endif; ?>
         </div>
@@ -300,6 +347,7 @@ foreach (array_unique(array_merge(array_keys($names), array_column($usedKeys, 't
 }
 asort($tplOptions);
 $filtered = $where !== '';
+$canDelete = email_can_delete();
 
 admin_start('Email Logs', null, 'notifications', ['head' => true, 'subtitle' => 'Every email the platform sends, with delivery status and automatic retries.', 'actions' => $actions]);
 ?>
@@ -336,12 +384,17 @@ admin_start('Email Logs', null, 'notifications', ['head' => true, 'subtitle' => 
     <div><label for="f-t">Template</label><select class="in" id="f-t" name="template"><option value="">All templates</option><?php foreach ($tplOptions as $k => $l): ?><option value="<?= e($k) ?>"<?= ($_GET['template'] ?? '') === $k ? ' selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?><option value="_none"<?= ($_GET['template'] ?? '') === '_none' ? ' selected' : '' ?>>Manual / other</option></select></div>
     <div><label for="f-from">From</label><input class="in" id="f-from" type="date" name="from" value="<?= e((string) ($_GET['from'] ?? '')) ?>"></div>
     <div><label for="f-to">To</label><input class="in" id="f-to" type="date" name="to" value="<?= e((string) ($_GET['to'] ?? '')) ?>"></div>
-    <div style="display:flex;gap:8px"><button class="btn btn-primary"><?= icon('search') ?> Filter</button><?php if ($filtered): ?><a class="btn btn-ghost" href="email-logs.php">Reset</a><?php endif; ?></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-primary"><?= icon('search') ?> Filter</button><?php if ($filtered): ?><a class="btn btn-ghost" href="email-logs.php">Reset</a><?php endif; ?>
+      <?php if ($canDelete && $total): ?><button class="btn btn-danger" form="delfilt" name="_action" value="delete_filtered"
+        data-confirm="<?= e($filtered ? "Delete all {$total} emails that match these filters from the log? This cannot be undone." : "Delete ALL {$total} emails from the log? This cannot be undone.") ?>"><?= icon('trash') ?> <?= $filtered ? 'Delete ' . number_format($total) . ' shown' : 'Delete all' ?></button><?php endif; ?></div>
   </form>
   <form id="rowact" method="post"><?= csrf_field() ?><input type="hidden" name="back" value="<?= e($back) ?>"></form>
+  <?php if ($canDelete): ?><form id="delfilt" method="post"><?= csrf_field() ?><input type="hidden" name="back" value="<?= e($back) ?>"></form><?php endif; ?>
   <form method="post">
     <?= csrf_field() ?><input type="hidden" name="back" value="<?= e($back) ?>">
-    <div class="bulkbar"><strong><span data-bulk-count>0</span> selected</strong><button class="btn btn-primary btn-sm" name="_action" value="bulk_retry" data-confirm="Retry the selected failed or queued emails now?"><?= icon('history') ?> Retry selected</button><span class="muted" style="font-size:12px">Only failed or queued emails are retried.</span></div>
+    <div class="bulkbar"><strong><span data-bulk-count>0</span> selected</strong><button class="btn btn-primary btn-sm" name="_action" value="bulk_retry" data-confirm="Retry the selected failed or queued emails now?"><?= icon('history') ?> Retry selected</button>
+      <?php if ($canDelete): ?><button class="btn btn-danger btn-sm" name="_action" value="bulk_delete" data-confirm="Delete the selected emails from the log? This cannot be undone."><?= icon('trash') ?> Delete selected</button><?php endif; ?>
+      <span class="muted" style="font-size:12px">Only failed or queued emails are retried.</span></div>
     <?php if ($rows): ?>
     <div class="table-wrap"><table class="t stack">
       <thead><tr><th style="width:34px"><input type="checkbox" data-check-all aria-label="Select all on this page"></th><th>Recipient</th><th>Subject</th><th>Status</th><th>Tries</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
@@ -359,6 +412,7 @@ admin_start('Email Logs', null, 'notifications', ['head' => true, 'subtitle' => 
           <td class="actions">
             <a class="btn btn-light btn-xs" href="?id=<?= (int) $r['id'] ?>" aria-label="View email #<?= (int) $r['id'] ?>"><?= icon('eye') ?> View</a>
             <?php if ($retryable): ?><button class="btn btn-primary btn-xs" form="rowact" name="retry" value="<?= (int) $r['id'] ?>" aria-label="Retry email #<?= (int) $r['id'] ?>"><?= icon('history') ?> Retry</button><?php endif; ?>
+            <?php if ($canDelete && $r['status'] !== 'sending'): ?><button class="btn btn-danger btn-xs" form="rowact" name="delete" value="<?= (int) $r['id'] ?>" aria-label="Delete email #<?= (int) $r['id'] ?>" data-confirm="Delete email #<?= (int) $r['id'] ?> from the log? This cannot be undone."><?= icon('trash') ?></button><?php endif; ?>
           </td>
         </tr>
       <?php endforeach; ?>

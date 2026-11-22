@@ -173,17 +173,28 @@ function seo_admin_categories(array $tabs, string $note): void
     admin_start('SEO', 'seo.manage', 'seo', ['head' => true]);
     echo admin_tabs($tabs, 'categories') . $note;
     $hasIntro = (bool) db_value("SHOW COLUMNS FROM course_categories LIKE 'intro'");
-    $rows = db_all('SELECT c.id, c.name, c.slug, c.seo_title, c.seo_description, c.description, ' . ($hasIntro ? 'c.intro' : 'NULL AS intro') . ', c.is_active,
-        (SELECT COUNT(*) FROM courses x JOIN course_categories xc ON xc.id = x.category_id WHERE x.status = \'published\' AND (xc.id = c.id OR xc.parent_id = c.id)) AS n
-        FROM course_categories c ORDER BY c.is_active DESC, n > 0 DESC, c.sort_order, c.name');
+    // Catalogue order: each main category (Government Exam Preparation, Skill Development) followed by its
+    // sub-categories. n = published courses in switched-on categories (a main includes its sub-categories).
+    $rows = db_all('SELECT c.id, c.parent_id, c.name, c.slug, c.seo_title, c.seo_description, c.description, ' . ($hasIntro ? 'c.intro' : 'NULL AS intro') . ', c.is_active,
+        p.name AS parent_name, p.is_active AS parent_active,
+        (SELECT COUNT(*) FROM courses x JOIN course_categories xc ON xc.id = x.category_id WHERE x.status = \'published\' AND xc.is_active = 1 AND (xc.id = c.id OR xc.parent_id = c.id)) AS n
+        FROM course_categories c LEFT JOIN course_categories p ON p.id = c.parent_id
+        ORDER BY COALESCE(p.sort_order, c.sort_order), COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.sort_order, c.name');
     echo '<div class="card"><div class="table-wrap"><table class="t stack"><thead><tr><th>Category page</th><th>SEO title</th><th>Meta description</th><th>Intro</th><th>Courses</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>';
     foreach ($rows as $r) {
         $m = seo_resolve(seo_category_path($r['slug']));
-        echo '<tr><td data-label="Category"><strong>' . e($r['name']) . '</strong><br><code class="muted" style="font-size:11px">' . e(seo_category_path($r['slug'])) . '</code></td>'
+        $isSub = $r['parent_id'] !== null;
+        $off = !(int) $r['is_active'] || ($isSub && !(int) $r['parent_active']);
+        echo '<tr><td data-label="Category"><div' . ($isSub ? ' style="padding-left:18px"' : '') . '>' . ($isSub ? '<span class="muted" aria-hidden="true">↳ </span>' : '')
+            . '<strong>' . e($r['name']) . '</strong> ' . ($isSub ? '<span class="badge b-gray" title="Sub-category of ' . e((string) $r['parent_name']) . '">Sub</span>' : '<span class="badge b-blue">Main</span>')
+            . ($off ? ' <span class="badge b-amber">Off</span>' : '')
+            . '<br><code class="muted" style="font-size:11px">' . e(seo_category_path($r['slug'])) . '</code>'
+            . ($isSub ? ' <span class="muted" style="font-size:11px">in ' . e((string) $r['parent_name']) . '</span>' : '') . '</div></td>'
             . '<td data-label="SEO title">' . e(mb_strimwidth($m['title'], 0, 70, '…')) . '<br><span class="' . (mb_strlen($m['title']) > 70 ? 'badge b-amber' : 'muted') . '" style="font-size:11px">' . mb_strlen($m['title']) . ' chars' . ($r['seo_title'] ? '' : ' (auto)') . '</span></td>'
             . '<td data-label="Description" class="muted" style="font-size:12px">' . e(mb_strimwidth($m['description'], 0, 110, '…')) . '<br>' . mb_strlen($m['description']) . ' chars' . ($r['seo_description'] ? '' : ' (auto)') . '</td>'
             . '<td data-label="Intro">' . (trim((string) $r['intro']) !== '' ? '<span class="badge b-green">Yes</span>' : '<span class="badge b-gray">No</span>') . '</td>'
-            . '<td data-label="Courses">' . (int) $r['n'] . ($r['n'] ? '' : ' <span class="muted" style="font-size:11px">(page not indexed)</span>') . '</td>'
+            . '<td data-label="Courses">' . ($off ? '0 <span class="muted" style="font-size:11px">(switched off)</span>'
+                : (int) $r['n'] . ($r['n'] ? '' : ' <span class="muted" style="font-size:11px">(page not indexed)</span>')) . '</td>'
             . '<td class="actions"><a class="btn btn-light btn-sm" href="categories.php?action=edit&amp;id=' . (int) $r['id'] . '">' . icon('edit') . ' Edit</a></td></tr>';
     }
     echo '</tbody></table></div></div>';

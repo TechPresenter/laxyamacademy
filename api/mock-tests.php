@@ -31,6 +31,7 @@ const EXAM_LIST_COLUMNS = "e.id, e.title, e.slug, e.mode, e.subject, e.descripti
     e.default_negative_marks, e.max_attempts, e.access_type, e.starts_at, e.ends_at, e.course_id, e.is_demo, e.question_pool_count,
     e.result_release, e.results_released_at,
     cat.slug AS category_slug, cat.name AS category_name, cat.color AS category_color,
+    (SELECT pc.slug FROM course_categories pc WHERE pc.id = cat.parent_id) AS category_main_slug,
     c.slug AS course_slug, c.title AS course_title,
     (SELECT COUNT(*) FROM exam_questions q WHERE q.exam_id = e.id) AS question_count,
     (SELECT COALESCE(SUM(q.marks), 0) FROM exam_questions q WHERE q.exam_id = e.id) AS question_marks_sum,
@@ -107,7 +108,8 @@ function format_exam(array $e): array
         'starts_at' => iso_datetime($e['starts_at']),
         'ends_at' => iso_datetime($e['ends_at']),
         'window' => exam_window($e),
-        'category' => $e['category_slug'] ? ['slug' => $e['category_slug'], 'name' => $e['category_name'], 'color' => $e['category_color']] : null,
+        // main = slug of the main category (government-exams / skill-development) for a sub-category, null for a main
+        'category' => $e['category_slug'] ? ['slug' => $e['category_slug'], 'name' => $e['category_name'], 'color' => $e['category_color'], 'main' => $e['category_main_slug'] ?? null] : null,
         'course' => $e['course_slug'] ? ['slug' => $e['course_slug'], 'title' => $e['course_title']] : null,
         'is_demo' => (bool) $e['is_demo'],
         'bilingual' => (int) ($e['hindi_count'] ?? 0) > 0, // some or all questions have a Hindi version
@@ -146,8 +148,10 @@ function exam_list(): never
     $where = ["e.status = 'published'"];
     $params = [];
     if ($cats = query_slugs('category')) {
-        $where[] = 'cat.slug IN (' . db_placeholders(count($cats)) . ')';
-        array_push($params, ...$cats);
+        // A main category (e.g. government-exams) also matches the tests of its sub-categories.
+        $in = db_placeholders(count($cats));
+        $where[] = "(cat.slug IN ({$in}) OR cat.parent_id IN (SELECT pc.id FROM course_categories pc WHERE pc.slug IN ({$in})))";
+        array_push($params, ...$cats, ...$cats);
     }
     if (($q = query_str('q', 100)) !== '') {
         $where[] = 'e.title LIKE ?';
@@ -194,14 +198,34 @@ function exam_list(): never
     api_ok([
         'items' => $items,
         'pagination' => pagination_meta($total, $page, $per),
-        'categories' => array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'count' => $catCounts[$c['id']] ?? 0], fetch_course_categories()),
+        'categories' => test_category_chips($catCounts),
         'subjects' => array_column(db_all("SELECT DISTINCT subject FROM exams WHERE status = 'published' AND subject IS NOT NULL AND subject <> '' ORDER BY subject"), 'subject'),
     ], 200, $user === null); // personalised responses are never cached
 }
 
 /**
- * Published tests per category id for the category chips. Counts the exact category (the
- * list's category filter matches exams.category_id exactly) and honours the mode tab.
+ * Category chips in catalogue order (main, then its sub-categories): {slug, name, parent_id, main, count}.
+ * main = the main category's slug for a sub-category, null for a main; a main's count includes its sub-categories'
+ * tests (the list filter for a main matches them too).
+ */
+function test_category_chips(array $catCounts): array
+{
+    $cats = fetch_course_categories();
+    $rolled = $catCounts;
+    foreach ($cats as $c) {
+        if ($c['parent_id'] !== null) {
+            $rolled[$c['parent_id']] = ($rolled[$c['parent_id']] ?? 0) + ($catCounts[$c['id']] ?? 0);
+        }
+    }
+    return array_map(fn($c) => [
+        'slug' => $c['slug'], 'name' => $c['name'], 'parent_id' => $c['parent_id'], 'main' => $c['parent_slug'],
+        'count' => $rolled[$c['id']] ?? 0,
+    ], $cats);
+}
+
+/**
+ * Published tests per category id (exact category) for the category chips; honours the mode tab.
+ * test_category_chips() rolls sub-category counts into their main category.
  */
 function category_test_counts(?string $mode): array
 {

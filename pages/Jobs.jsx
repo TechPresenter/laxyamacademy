@@ -7,6 +7,34 @@ import {
 } from '../js/components.jsx';
 import { DeadlineChip, JOB_TYPE, JOB_TYPES, JobTypeBadge, NewBadge, formatDay, postedLabel } from '../js/content/shared.jsx';
 
+const GOVT_MAIN = 'government-exams';
+
+/**
+ * Exam categories for job alerts: the Government Exam Preparation sub-categories only (Skill Development
+ * has no recruitment alerts). site.categories is flat; `main` = the main's slug (older payloads have no `main`).
+ */
+export function jobExamCategories(site) {
+  const all = site?.categories || [];
+  return all.some((c) => 'main' in c) ? all.filter((c) => c.main === GOVT_MAIN) : all;
+}
+
+/**
+ * Where "Prepare with Laxyam" links for an alert's category: the category itself when it has published
+ * courses, else Government Exam Preparation (short name, e.g. "Govt Exams") when that has courses,
+ * else null (all courses). Never an empty category page.
+ */
+export function prepCategory(site, category) {
+  if (!category?.slug) return null;
+  const all = site?.categories || [];
+  if (!all.length) return null; // layout not loaded yet: link to all courses
+  const live = (slug) => all.find((c) => c.slug === slug && Number(c.count) > 0);
+  const short = (c) => ({ ...c, name: c.short_name || c.name });
+  const own = live(category.slug);
+  if (own) return own.main === null ? short(own) : own;
+  const main = live(GOVT_MAIN);
+  return main ? short(main) : null;
+}
+
 export default function Jobs() {
   useRouteSeo();
   const { data: site } = useSite();
@@ -28,7 +56,9 @@ export default function Jobs() {
   // Per-type counts: from the list response when the API sends them, else from the layout jobs menu
   const counts = data?.counts || site?.jobs_menu?.counts || null;
   const total = counts ? JOB_TYPES.reduce((s, t) => s + (Number(counts[t.key]) || 0), 0) : null;
-  const activeCategory = site?.categories?.find((c) => c.slug === category);
+  // /jobs?category=ssc keeps working: look the slug up in the flat Government exam list first
+  const examCats = jobExamCategories(site);
+  const activeCategory = examCats.find((c) => c.slug === category) || site?.categories?.find((c) => c.slug === category);
   const filtered = !!(type || category || params.get('q') || hideClosed);
 
   return (
@@ -68,7 +98,9 @@ export default function Jobs() {
             <label htmlFor="job-cat" className="text-sm font-medium text-muted">Exam</label>
             <select id="job-cat" value={category} onChange={(e) => set({ category: e.target.value })} className="input min-w-0 flex-1 py-2.5 sm:w-56 sm:flex-none">
               <option value="">All exams</option>
-              {site?.categories?.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+              {examCats.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+              {/* A link to another category (e.g. the main itself) still shows what is filtered */}
+              {activeCategory && !examCats.includes(activeCategory) && <option value={activeCategory.slug}>{activeCategory.name}</option>}
             </select>
             <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-line bg-white px-3 py-2.5 text-sm font-medium text-ink transition hover:border-primary/40 has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-primary/20">
               <input type="checkbox" checked={hideClosed} onChange={(e) => set({ active: e.target.checked ? '1' : '' })} className="size-4 accent-[var(--color-primary)]" />
@@ -109,7 +141,7 @@ export default function Jobs() {
           </>
         )}
 
-        <PrepareCta category={activeCategory} />
+        <PrepareCta category={prepCategory(site, activeCategory)} />
       </section>
     </>
   );

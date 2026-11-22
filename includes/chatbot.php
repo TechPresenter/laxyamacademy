@@ -86,15 +86,31 @@ function chatbot_ai_available(): bool
 /** Courses, tests, classes, FAQs and contact details (cached; staff changes clear the cache). */
 function chatbot_data(): array
 {
-    return cache_remember('chatbot_data', 600, function (): array {
+    // (v2: courses carry their main category and fee-on-request flag)
+    return cache_remember('chatbot_data_v2', 600, function (): array {
         $courses = array_map(fn($c) => [
             'title' => $c['title'], 'slug' => $c['slug'], 'subtitle' => $c['subtitle'],
             'summary' => mb_strimwidth(trim((string) $c['short_description']), 0, 220, '…'),
             'category' => $c['category']['name'], 'category_slug' => $c['category']['slug'],
+            // Main category: Government Exam Preparation / Skill Development (the sub-category's parent)
+            'main' => $c['category']['parent']['name'] ?? $c['category']['name'],
+            'main_slug' => $c['category']['parent']['slug'] ?? $c['category']['slug'],
             'price' => $c['price'], 'original_price' => $c['original_price'], 'is_free' => $c['is_free'],
+            'fee_on_request' => $c['fee_on_request'] ?? false, // Apply Now only, no price: the counsellor shares the fee
             'type' => $c['course_type'], 'language' => $c['language'], 'duration' => $c['duration'], 'badge' => $c['badge'],
             'admission' => $c['admission'] ?? 'online', // online | both (Enroll Now + Apply Now) | enquiry (Apply Now form only)
-        ], fetch_course_cards('1=1', [], 'cat.sort_order, c.is_featured DESC, c.sort_order, c.id', 100));
+        ], fetch_course_cards('1=1', [],
+            // grouped by main category (Government Exam Preparation first), then by sub-category
+            'COALESCE((SELECT mp.sort_order FROM course_categories mp WHERE mp.id = cat.parent_id), cat.sort_order), COALESCE(cat.parent_id, cat.id), cat.sort_order, c.is_featured DESC, c.sort_order, c.id', 100));
+
+        // Main categories with their sub-categories that have courses (for the facts and the system prompt)
+        $categories = [];
+        foreach (course_category_tree() as $m) {
+            if ($m['count'] > 0) {
+                $categories[] = ['name' => $m['name'], 'slug' => $m['slug'],
+                    'subs' => array_values(array_map(fn($s) => ['name' => $s['name'], 'slug' => $s['slug']], array_filter($m['children'], fn($s) => $s['count'] > 0)))];
+            }
+        }
 
         $tests = db_all("SELECT e.title, e.slug, e.duration_minutes, e.total_marks, e.access_type, e.negative_marking, cat.name AS category
             FROM exams e LEFT JOIN course_categories cat ON cat.id = e.category_id
@@ -120,6 +136,7 @@ function chatbot_data(): array
                 'url' => app_url(''),
             ],
             'courses' => $courses,
+            'categories' => $categories,
             'tests' => $tests,
             'classes' => $classes,
             'faqs' => $faqs,
@@ -130,6 +147,9 @@ function chatbot_data(): array
 
 function chatbot_price(array $c): string
 {
+    if (!empty($c['fee_on_request'])) {
+        return 'Fee on request'; // never "Free": the counsellor shares the fee after Apply Now
+    }
     if ($c['is_free']) {
         return 'Free';
     }
@@ -153,9 +173,24 @@ function chatbot_knowledge_text(array $d): string
         }
     }
     $out[] = '';
-    $out[] = '## Courses (fee = what the student pays now; how to join is stated for each course)';
+    // The two main categories and their sub-categories (each has its own page)
+    if (!empty($d['categories'])) {
+        $out[] = '## Course categories (main category: its sub-categories; pages at /categories/<slug>)';
+        foreach ($d['categories'] as $m) {
+            $out[] = "- {$m['name']} (/categories/{$m['slug']}): " . (implode(', ', array_map(fn($s) => "{$s['name']} (/categories/{$s['slug']})", $m['subs'])) ?: '-');
+        }
+        $out[] = '';
+    }
+    $out[] = '(For each course: [sub-category], fee = what the student pays now, and how to join. "Fee on request" = no fee is published: the counsellor shares it after the Apply Now form; never call it free.)';
+    $main = null;
     foreach ($d['courses'] as $c) {
-        $out[] = "- {$c['title']} [{$c['category']}] - fee " . chatbot_price($c) . ' - ' . chatbot_course_type($c['type'])
+        $cMain = $c['main'] ?? $c['category'];
+        if ($cMain !== $main) {
+            $main = $cMain;
+            $out[] = '';
+            $out[] = "## {$main} courses";
+        }
+        $out[] = "- {$c['title']} [{$c['category']}] - " . (!empty($c['fee_on_request']) ? 'Fee on request - Apply Now' : 'fee ' . chatbot_price($c)) . ' - ' . chatbot_course_type($c['type'])
             . ' - join: ' . match ($c['admission'] ?? 'online') {
                 'enquiry' => 'Apply Now form on the course page, a counsellor calls back (no online payment)',
                 'both' => 'Enroll Now on the course page (free account, pay online), or the Apply Now form for a counsellor call',
@@ -165,6 +200,7 @@ function chatbot_knowledge_text(array $d): string
             . " - page: /courses/{$c['slug']}" . ($c['summary'] !== '' ? " - {$c['summary']}" : '');
     }
     if (!$d['courses']) {
+        $out[] = '## Courses';
         $out[] = '- (no courses published yet)';
     }
     $out[] = '';
@@ -188,7 +224,7 @@ function chatbot_knowledge_text(array $d): string
     }
     $out[] = '';
     $out[] = '## Website pages';
-    $out[] = '/courses all courses · /categories exam categories · /mock-tests · /live-classes · /resources free study material (current affairs, PYQs, notes)'
+    $out[] = '/courses all courses · /categories course categories (Government Exam Preparation, Skill Development) · /admission online admission form · /mock-tests · /live-classes · /resources free study material (current affairs, PYQs, notes)'
         . ' · /blog · /jobs latest government job notifications · /careers teach or work at the academy · /about · /contact · /faq'
         . ' · /register create a free account · /login · /dashboard student dashboard (my courses, tests, certificates, support)';
     if ($d['faqs']) {
@@ -210,17 +246,22 @@ function chatbot_system_prompt(array $d, string $facts): string
 {
     $name = setting('chatbot_name', 'Laxyam Admission Assistant');
     $site = $d['site']['name'];
+    // The main categories with examples from the live catalogue, e.g. "Government Exam Preparation (for example SSC, Railway, …)"
+    $mains = array_map(fn($m) => $m['name'] . ($m['subs'] ? ' (for example ' . implode(', ', array_slice(array_column($m['subs'], 'name'), 0, 6)) . ')' : ''), $d['categories'] ?? []);
+    $catalogue = $mains ? implode(' and ', $mains)
+        : 'Government Exam Preparation (for example SSC, Banking, Railway, Police and State exams) and Skill Development (for example English Speaking, Communication Skills, Interview Preparation, Personality Development and Public Speaking)';
     return <<<PROMPT
-You are "{$name}", the chat assistant on the website of {$site}, a coaching institute in New Delhi that prepares students for government competitive exams (UPSC, SSC, Banking, Railway, Defence, State PSC, Teaching, Police and more). You chat with students and parents visiting the website.
+You are "{$name}", the chat assistant on the website of {$site}, an institute in New Delhi with two main course categories: {$catalogue}. Government Exam Preparation is coaching for government competitive exams; Skill Development courses build job-oriented and personal skills. You chat with students and parents visiting the website.
 
-Your job is to answer questions about the academy's courses, fees, mock tests, live classes, study material, admission and payments, and to help interested visitors get a callback from a counsellor. You may also give brief general guidance about the government exams themselves (eligibility, pattern, how to prepare), noting that the official notification is final.
+Your job is to answer questions about the academy's courses, fees, mock tests, live classes, study material, admission and payments, and to help interested visitors get a callback from a counsellor. You may also give brief general guidance about the government exams themselves (eligibility, pattern, how to prepare), noting that the official notification is final, and brief general tips on skill development topics (speaking English, communication, interviews, personality development, public speaking).
 
 How to answer:
 - For anything about the academy, use only the facts in <academy_facts>. If something is not there (batch start dates, class timings, discounts, scholarships, results, faculty, hostel and so on), say you are not sure and offer a callback from a counsellor. Never invent fees, dates, offers or selection guarantees.
+- A course marked "Fee on request" has no published fee: never call it free and never guess a fee. Say the counsellor shares the fee after the Apply Now form on the course page, and offer a callback.
 - Reply in the visitor's language: English, Hindi (Devanagari) or Hinglish (Hindi in Latin letters), matching how they write.
 - Keep it short and warm, like a helpful counsellor on chat: usually 2-5 sentences, or a short "- " list when comparing courses. Use **bold** for course names and prices, and write prices like ₹4,999.
 - Link pages with markdown links using the relative paths from the facts, for example [SSC CGL 2025](/courses/ssc-cgl-2025).
-- For requests unrelated to the academy or exam preparation (coding, solving homework, other topics), politely say you can only help with courses and exam preparation.
+- For requests unrelated to the academy, exam preparation or skill development (coding, solving homework, other topics), politely say you can only help with courses, exam preparation and skill development.
 - Never ask for passwords, OTPs or card details. Visitors join from the course page as stated for each course: the Apply Now admission form (a counsellor calls back; no online payment) or online checkout where it is offered. A counsellor can always help.
 
 Fill the output fields as follows:
@@ -304,17 +345,42 @@ function chatbot_tokens(string $text): array
     return array_values(array_unique(array_filter($words, fn($w) => (mb_strlen($w) >= 3 && !in_array($w, CHATBOT_STOPWORDS, true)) || in_array($w, ['ssc', 'nda', 'cds', 'psc', 'gk'], true))));
 }
 
-/** Courses the message refers to by name (e.g. "ssc", "upsc", "bank"). */
+/**
+ * Courses the message refers to by name (e.g. "ssc", "upsc", "bank", "spoken english"). A main category in the
+ * message ("skill development", "government", "sarkari") narrows the search to its courses, and returns all of
+ * them when nothing more specific matches.
+ */
 function chatbot_match_courses(string $message, array $courses): array
 {
     $msg = chatbot_tokens($message);
     $msg = array_merge($msg, array_map(fn($w) => rtrim($w, 's'), $msg));
-    $scored = [];
+    // Everyday words for the course names
+    foreach (['govt' => 'government', 'sarkari' => 'government', 'सरकारी' => 'government', 'spoken' => 'speaking'] as $w => $same) {
+        if (in_array($w, $msg, true)) {
+            $msg[] = $same;
+        }
+    }
+    $hit = fn(string $t) => in_array($t, $msg, true) || in_array(rtrim($t, 's'), $msg, true) || ($t === 'banking' && in_array('bank', $msg, true));
+
+    // Main categories named in the message (any word of "Government Exam Preparation" / "Skill Development")
+    $mainTokens = [];
     foreach ($courses as $c) {
+        $main = (string) ($c['main'] ?? '');
+        if ($main !== '' && !isset($mainTokens[$main])) {
+            $mainTokens[$main] = chatbot_tokens($main);
+        }
+    }
+    $named = array_filter($mainTokens, fn($ts) => (bool) array_filter($ts, $hit));
+    $pool = $named ? array_values(array_filter($courses, fn($c) => isset($named[$c['main'] ?? '']))) : $courses;
+    $skip = $named ? array_merge(...array_values($named)) : []; // the main category words do not rank courses inside it
+
+    $scored = [];
+    foreach ($pool as $c) {
         $score = 0;
+        $titleTokens = chatbot_tokens($c['title']);
         foreach (chatbot_tokens($c['title'] . ' ' . $c['category']) as $t) {
-            if (in_array($t, $msg, true) || in_array(rtrim($t, 's'), $msg, true) || ($t === 'banking' && in_array('bank', $msg, true))) {
-                $score += in_array($t, chatbot_tokens($c['title']), true) ? 2 : 1;
+            if (!in_array($t, $skip, true) && !in_array(rtrim($t, 's'), $skip, true) && $hit($t)) {
+                $score += in_array($t, $titleTokens, true) ? 2 : 1;
             }
         }
         if ($score > 0) {
@@ -322,7 +388,9 @@ function chatbot_match_courses(string $message, array $courses): array
         }
     }
     if (!$scored) {
-        return [];
+        // "Government job vacancy / notification" is about job alerts, not a request for the whole course list
+        $jobAsk = (bool) array_intersect($msg, ['job', 'naukri', 'vacancy', 'vacancie', 'notification', 'recruitment', 'result', 'admit', 'bharti', 'नौकरी', 'भर्ती', 'वैकेंसी']);
+        return $named && !$jobAsk ? $pool : [];
     }
     $best = max(array_column($scored, 0));
     return array_values(array_map(fn($x) => $x[1], array_filter($scored, fn($x) => $x[0] === $best)));
@@ -347,9 +415,41 @@ function chatbot_match_faq(string $message, array $faqs): ?array
     return $best;
 }
 
-function chatbot_course_line(array $c): string
+function chatbot_course_line(array $c, bool $hi = false): string
 {
+    if (!empty($c['fee_on_request'])) {
+        return "- [{$c['title']}](/courses/{$c['slug']}) - " . ($hi ? '**फीस अनुरोध पर** (Apply Now)' : '**Fee on request** (Apply Now)');
+    }
     return "- [{$c['title']}](/courses/{$c['slug']}) - " . ($c['is_free'] ? '**Free**' : '**₹' . number_format((float) $c['price']) . '**' . ($c['original_price'] ? ' ~~₹' . number_format((float) $c['original_price']) . '~~' : ''));
+}
+
+/**
+ * Course lines grouped under a bold heading per main category (Government Exam Preparation, Skill
+ * Development) when the list spans both; at most $perMain courses each, then a link to the rest.
+ */
+function chatbot_course_list(array $courses, bool $hi = false, int $perMain = 8): string
+{
+    $groups = [];
+    foreach ($courses as $c) {
+        $key = (string) ($c['main_slug'] ?? '');
+        $groups[$key] ??= ['name' => (string) ($c['main'] ?? ''), 'slug' => $key, 'items' => []];
+        $groups[$key]['items'][] = $c;
+    }
+    $lines = [];
+    foreach ($groups as $g) {
+        if (count($groups) > 1 && $g['name'] !== '') {
+            $lines[] = ($lines ? "\n" : '') . "**{$g['name']}**";
+        }
+        foreach (array_slice($g['items'], 0, $perMain) as $c) {
+            $lines[] = chatbot_course_line($c, $hi);
+        }
+        $more = count($g['items']) - $perMain;
+        if ($more > 0) {
+            $link = $g['slug'] !== '' ? "/categories/{$g['slug']}" : '/courses';
+            $lines[] = $hi ? "- …और {$more} कोर्स: [{$g['name']}]({$link})" : "- …and {$more} more: [{$g['name']}]({$link})";
+        }
+    }
+    return implode("\n", $lines);
 }
 
 /** Reply without AI. Returns ['reply', 'suggestions', 'lead_prompt', 'course_slug']. */
@@ -369,8 +469,8 @@ function chatbot_basic_reply(string $message, array $d): array
     }
     $words = count(array_filter(explode(' ', trim($n))));
     if ($words <= 4 && chatbot_has($n, ['hi ', 'hii ', 'hello', 'hey ', 'namaste', 'namaskar', 'good morning', 'good evening', 'नमस्ते', 'नमस्कार'])) {
-        return $out($t("Hello! 👋 Welcome to {$s['name']}. I can help you with courses, fees, mock tests, live classes and admission. What are you preparing for?",
-            "नमस्ते! 👋 {$s['name']} में आपका स्वागत है। मैं कोर्स, फीस, मॉक टेस्ट, लाइव क्लास और एडमिशन में आपकी मदद कर सकता हूँ। आप किस परीक्षा की तैयारी कर रहे हैं?"), ['courses', 'mock', 'admission']);
+        return $out($t("Hello! 👋 Welcome to {$s['name']}. I can help you with courses, fees, mock tests, live classes and admission. Which government exam are you preparing for, or which skill would you like to learn?",
+            "नमस्ते! 👋 {$s['name']} में आपका स्वागत है। मैं कोर्स, फीस, मॉक टेस्ट, लाइव क्लास और एडमिशन में आपकी मदद कर सकता हूँ। आप किस सरकारी परीक्षा की तैयारी कर रहे हैं, या कौन-सी स्किल सीखना चाहते हैं?"), ['courses', 'mock', 'admission']);
     }
     if ($words <= 5 && chatbot_has($n, ['thank', 'thanks', 'thx', 'dhanyavad', 'shukriya', 'ok thanks', 'धन्यवाद', 'शुक्रिया'])) {
         return $out($t("You're welcome! All the best for your preparation. 😊 Ask me anything else anytime.", 'आपका स्वागत है! तैयारी के लिए शुभकामनाएँ। 😊 कुछ और पूछना हो तो बताइए।'), ['courses', 'lead']);
@@ -389,14 +489,17 @@ function chatbot_basic_reply(string $message, array $d): array
         if (count($matched) === 1) {
             $c = $matched[0];
             $reply = "**{$c['title']}**" . ($c['subtitle'] ? " - {$c['subtitle']}" : '') . "\n"
-                . '- ' . $t('Fee', 'फीस') . ': **' . chatbot_price($c) . "**\n"
+                . '- ' . $t('Fee', 'फीस') . ': **' . (!empty($c['fee_on_request']) ? $t('Fee on request', 'अनुरोध पर') : chatbot_price($c)) . "**\n"
                 . '- ' . $t('Mode', 'माध्यम') . ': ' . chatbot_course_type($c['type']) . "\n"
                 . '- ' . $t('Language', 'भाषा') . ': ' . ucfirst($c['language']) . ($c['duration'] ? "\n- " . $t('Duration', 'अवधि') . ": {$c['duration']}" : '')
                 . ($c['summary'] !== '' ? "\n\n{$c['summary']}" : '')
-                . "\n\n" . $t("See full details and enrol here: [{$c['title']}](/courses/{$c['slug']})", "पूरी जानकारी और एडमिशन: [{$c['title']}](/courses/{$c['slug']})");
+                . (!empty($c['fee_on_request']) ? "\n\n" . $t('Press **Apply Now** on the course page and our counsellor will call you with the fee and batch timings.', 'कोर्स पेज पर **Apply Now** दबाएँ, हमारे काउंसलर फीस और बैच टाइमिंग बताने के लिए कॉल करेंगे।') : '')
+                . "\n\n" . (($c['admission'] ?? 'online') === 'enquiry'
+                    ? $t("See full details and apply here: [{$c['title']}](/courses/{$c['slug']})", "पूरी जानकारी और Apply Now: [{$c['title']}](/courses/{$c['slug']})")
+                    : $t("See full details and enrol here: [{$c['title']}](/courses/{$c['slug']})", "पूरी जानकारी और एडमिशन: [{$c['title']}](/courses/{$c['slug']})"));
             return $out($reply, ['admission', 'mock', 'lead'], true, $c['slug']);
         }
-        $reply = $t('Here are our matching courses:', 'ये कोर्स आपके लिए हैं:') . "\n" . implode("\n", array_map('chatbot_course_line', $matched))
+        $reply = $t('Here are our matching courses:', 'ये कोर्स आपके लिए हैं:') . "\n" . chatbot_course_list($matched, $hi)
             . "\n\n" . $t('Tap a course to see the syllabus, mode and how to enrol.', 'सिलेबस, माध्यम और एडमिशन की जानकारी के लिए कोर्स पर क्लिक करें।');
         return $out($reply, ['admission', 'lead'], true);
     }
@@ -404,13 +507,10 @@ function chatbot_basic_reply(string $message, array $d): array
         if (!$d['courses']) {
             return $out($t("Our new courses will be listed soon. Please {$contact} for the latest batches and fees.", "नए कोर्स जल्द ही जुड़ेंगे। ताज़ा बैच और फीस के लिए {$contact}।"), ['lead', 'whatsapp'], true);
         }
-        $byCat = [];
-        foreach (array_slice($d['courses'], 0, 14) as $c) {
-            $byCat[$c['category']][] = chatbot_course_line($c);
-        }
-        $reply = $t('Here are our courses and current fees:', 'हमारे कोर्स और वर्तमान फीस:') . "\n" . implode("\n", array_merge(...array_values($byCat)))
-            . (count($d['courses']) > 14 ? "\n\n" . $t('See all courses at [/courses](/courses).', 'सभी कोर्स यहाँ देखें: [/courses](/courses)') : '')
-            . "\n\n" . $t('Which exam are you preparing for? I can tell you more about that course.', 'आप किस परीक्षा की तैयारी कर रहे हैं? मैं उस कोर्स के बारे में और बता सकता हूँ।');
+        // A heading per main category (Government Exam Preparation, Skill Development)
+        $reply = $t('Here are our courses and current fees:', 'हमारे कोर्स और वर्तमान फीस:') . "\n" . chatbot_course_list($d['courses'], $hi)
+            . "\n\n" . $t('All courses: [/courses](/courses)', 'सभी कोर्स: [/courses](/courses)')
+            . "\n\n" . $t('Tell me your exam or the skill you want to learn, and I can tell you more about that course.', 'अपनी परीक्षा या जो स्किल सीखना चाहते हैं, बताइए - मैं उस कोर्स के बारे में और बता सकता हूँ।');
         return $out($reply, ['admission', 'mock', 'lead'], true);
     }
     if ($mock) {
@@ -435,12 +535,20 @@ function chatbot_basic_reply(string $message, array $d): array
             return $out($t("Taking admission is simple:\n1. Choose your course at [/courses](/courses)\n2. Press **Apply Now** on the course page and fill the short form\n3. Our admission counsellor calls you with batch timings and the fee details\n\nOr leave your number here and a counsellor will call you.",
                 "एडमिशन लेना आसान है:\n1. [/courses](/courses) से अपना कोर्स चुनें\n2. कोर्स पेज पर **Apply Now** दबाकर छोटा फॉर्म भरें\n3. हमारे एडमिशन काउंसलर आपको बैच टाइमिंग और फीस की जानकारी के लिए कॉल करेंगे\n\nया यहाँ अपना नंबर दें, काउंसलर कॉल करेंगे।"), ['courses', 'whatsapp'], true);
         }
-        return $out($t("Taking admission is simple:\n1. Create a free account at [/register](/register)\n2. Choose your course at [/courses](/courses)\n3. Pay online (UPI, card or net banking) - access starts instantly in your [dashboard](/dashboard)\n\nNeed help choosing? Leave your number and a counsellor will call you.",
-            "एडमिशन लेना आसान है:\n1. [/register](/register) पर फ्री अकाउंट बनाएँ\n2. [/courses](/courses) से अपना कोर्स चुनें\n3. ऑनलाइन भुगतान करें (UPI, कार्ड या नेट बैंकिंग) - [डैशबोर्ड](/dashboard) में तुरंत एक्सेस मिलेगा\n\nकोर्स चुनने में मदद चाहिए? अपना नंबर दें, काउंसलर कॉल करेंगे।"), ['courses', 'whatsapp'], true);
+        // Some courses (e.g. Skill Development) take admission only through Apply Now: say so after the online steps
+        $applyOnly = (bool) array_filter($d['courses'], fn($c) => ($c['admission'] ?? 'online') === 'enquiry');
+        return $out($t("Taking admission is simple:\n1. Create a free account at [/register](/register)\n2. Choose your course at [/courses](/courses)\n3. Pay online (UPI, card or net banking) - access starts instantly in your [dashboard](/dashboard)"
+                . ($applyOnly ? "\n\nFor courses with only **Apply Now** (fee on request), fill the short form on the course page and a counsellor will call you with the fee and batch timings." : '')
+                . "\n\nNeed help choosing? Leave your number and a counsellor will call you.",
+            "एडमिशन लेना आसान है:\n1. [/register](/register) पर फ्री अकाउंट बनाएँ\n2. [/courses](/courses) से अपना कोर्स चुनें\n3. ऑनलाइन भुगतान करें (UPI, कार्ड या नेट बैंकिंग) - [डैशबोर्ड](/dashboard) में तुरंत एक्सेस मिलेगा"
+                . ($applyOnly ? "\n\nजिन कोर्स में सिर्फ **Apply Now** है (फीस अनुरोध पर), उनके कोर्स पेज पर छोटा फॉर्म भरें - काउंसलर फीस और बैच टाइमिंग बताने के लिए कॉल करेंगे।" : '')
+                . "\n\nकोर्स चुनने में मदद चाहिए? अपना नंबर दें, काउंसलर कॉल करेंगे।"), ['courses', 'whatsapp'], true);
     }
     if (chatbot_has($n, ['free', 'notes', 'pdf', 'material', 'resource', 'current affair', 'pyq', 'previous year', 'ncert', 'नोट्स', 'मटेरियल', 'करंट'])) {
-        return $out($t('Yes! Free current affairs, previous year papers, NCERT notes, maps and quizzes are on [/resources](/resources). Some courses and mock tests are free too.',
-            'हाँ! फ्री करंट अफेयर्स, पिछले वर्ष के प्रश्न पत्र, NCERT नोट्स, मैप्स और क्विज़ [/resources](/resources) पर हैं। कुछ कोर्स और मॉक टेस्ट भी फ्री हैं।'), ['mock', 'courses']);
+        // "Free courses" only when a course really is free (fee-on-request courses are not)
+        $freeCourses = (bool) array_filter($d['courses'], fn($c) => !empty($c['is_free']) && empty($c['fee_on_request']));
+        return $out($t('Yes! Free current affairs, previous year papers, NCERT notes, maps and quizzes are on [/resources](/resources). ' . ($freeCourses ? 'Some courses and mock tests are free too.' : 'Some mock tests are free too.'),
+            'हाँ! फ्री करंट अफेयर्स, पिछले वर्ष के प्रश्न पत्र, NCERT नोट्स, मैप्स और क्विज़ [/resources](/resources) पर हैं। ' . ($freeCourses ? 'कुछ कोर्स और मॉक टेस्ट भी फ्री हैं।' : 'कुछ मॉक टेस्ट भी फ्री हैं।')), ['mock', 'courses']);
     }
     if (chatbot_has($n, ['job', 'jobs', 'vacancy', 'vacancies', 'notification', 'naukri', 'recruitment', 'career', 'teacher', 'faculty', 'नौकरी', 'भर्ती', 'वैकेंसी'])) {
         return $out($t('Latest government job notifications, admit cards and results are on [/jobs](/jobs). Want to teach with us? See open faculty positions at [/careers](/careers).',

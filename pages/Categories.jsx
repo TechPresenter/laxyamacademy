@@ -1,4 +1,5 @@
-// Exam categories: top-level categories with their subcategories, course counts and a quick filter.
+// Course categories: one section per main category (Government Exam Preparation, Skill Development) with a
+// compact grid of its sub-categories that have courses, course counts and a search across both levels.
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -6,106 +7,142 @@ import {
 } from '../js/components.jsx';
 
 const courses = (n) => `${n} ${n === 1 ? 'course' : 'courses'}`;
+const DEFAULT_COLOR = '#0B63F6';
+const has = (term, ...texts) => texts.some((t) => String(t || '').toLowerCase().includes(term));
 
 export default function Categories() {
   useRouteSeo();
   const { data, loading, error, reload } = useApi('courses.php', { action: 'categories' });
   const [q, setQ] = useState('');
 
-  // Only categories with published courses (like the menus); empty ones stay for mock tests and job alerts.
-  const groups = useMemo(() => {
-    const all = (Array.isArray(data) ? data : []).filter((c) => Number(c.course_count) > 0);
-    return all.filter((c) => !c.parent_id).map((c) => ({ ...c, children: all.filter((s) => s.parent_id === c.id) }));
+  // Flat, tree-ordered list (main, then its subs). Every main is kept (a main without courses shows "Coming soon");
+  // only sub-categories with published courses are listed, like the menus.
+  const mains = useMemo(() => {
+    const all = Array.isArray(data) ? data : [];
+    return all.filter((c) => c.parent_id == null).map((m) => ({
+      ...m,
+      count: Number(m.course_count || 0),
+      children: all.filter((s) => s.parent_id === m.id && Number(s.course_count) > 0),
+    }));
   }, [data]);
 
+  // Search: a matching main keeps all its subs; otherwise only its matching subs are shown.
   const term = q.trim().toLowerCase();
   const shown = term
-    ? groups.filter((c) => [c.name, c.short_name, c.description, ...c.children.map((s) => s.name)].some((t) => String(t || '').toLowerCase().includes(term)))
-    : groups;
-  const total = groups.reduce((n, c) => n + Number(c.course_count || 0), 0);
+    ? mains.map((m) => (has(term, m.name, m.short_name, m.description)
+      ? m
+      : { ...m, children: m.children.filter((s) => has(term, s.name, s.short_name, s.description)) }))
+      .filter((m) => has(term, m.name, m.short_name, m.description) || m.children.length)
+    : mains;
+  const total = mains.reduce((n, m) => n + m.count, 0);
+  const subCount = mains.reduce((n, m) => n + m.children.length, 0);
 
   return (
     <>
-      <PageHeader eyebrow={<><Icon name="target" className="size-3.5" />Exams</>} title="Exam" highlight="Categories"
-        subtitle="Choose your target exam to see the matching courses, mock tests and study material."
+      <PageHeader eyebrow={<><Icon name="layers" className="size-3.5" />Categories</>} title="Course" highlight="categories"
+        subtitle="Two tracks: Government Exam Preparation and Skill Development. Pick a category to see its courses."
         crumbs={[{ to: '/', label: 'Home' }, { label: 'Categories' }]}>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative w-full max-w-md min-w-0">
             <Icon name="search" className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-muted" />
-            <label htmlFor="cat-filter" className="sr-only">Filter exam categories</label>
+            <label htmlFor="cat-filter" className="sr-only">Filter course categories</label>
             <input id="cat-filter" type="search" value={q} onChange={(e) => setQ(e.target.value)} maxLength={60} autoComplete="off"
-              placeholder="Filter exams, e.g. SSC, Banking…" className="input h-12 pl-11 shadow-card" />
+              placeholder="Filter, e.g. SSC, Banking, English…" className="input h-12 pl-11 shadow-card" />
           </div>
-          {!loading && !error && groups.length > 0 && (
-            <p className="text-sm font-medium text-muted">{groups.length} exam categories · {courses(total)}</p>
+          {!loading && !error && mains.length > 0 && (
+            <p className="text-sm font-medium text-muted">{subCount} {subCount === 1 ? 'category' : 'categories'} · {courses(total)}</p>
           )}
         </div>
       </PageHeader>
 
-      <section className="container-x py-10 sm:py-14">
+      <section className="container-x space-y-6 py-10 sm:space-y-8 sm:py-14">
         {error ? <ErrorState error={error} onRetry={reload} /> : loading ? (
-          <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3" aria-hidden="true">
-            {Array.from({ length: 6 }, (_, i) => (
-              <li key={i} className="card space-y-4 p-6"><Skeleton className="size-14" rounded="rounded-2xl" /><Skeleton className="h-5 w-1/2" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-2/3" /></li>
-            ))}
-          </ul>
+          Array.from({ length: 2 }, (_, i) => (
+            <div key={i} className="card p-4 sm:p-5" aria-hidden="true">
+              <div className="flex items-center gap-3"><Skeleton className="size-12" rounded="rounded-xl" /><div className="flex-1 space-y-2"><Skeleton className="h-5 w-1/3" /><Skeleton className="h-3 w-2/3" /></div></div>
+              <div className="mt-5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {Array.from({ length: 4 }, (_, j) => <Skeleton key={j} className="h-[62px]" rounded="rounded-xl" />)}
+              </div>
+            </div>
+          ))
         ) : !shown.length ? (
-          <EmptyState icon="search" title={term ? `No exam matches “${q.trim()}”` : 'No exam categories yet'}
+          <EmptyState icon="search" title={term ? `No category matches “${q.trim()}”` : 'No course categories yet'}
             text={term ? 'Try a shorter word or browse all courses.' : 'Categories appear here as soon as courses are published.'}
             action={term ? <button type="button" onClick={() => setQ('')} className="btn-light">Clear filter</button> : <Link to="/courses" className="btn-primary">Browse courses</Link>} />
         ) : (
-          <ul className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {shown.map((c, i) => <CategoryCard key={c.slug} c={c} delay={(i % 3) * 70} />)}
-          </ul>
+          shown.map((m, i) => <MainSection key={m.slug} main={m} delay={i * 70} />)
         )}
       </section>
     </>
   );
 }
 
-function CategoryCard({ c, delay }) {
-  const color = c.color || '#0B63F6';
-  const n = Number(c.course_count || 0);
-  const url = categoryPath(c.slug);
+/** One main category: header (icon tile, name, description, course count, "View all") and its sub-categories. */
+function MainSection({ main, delay }) {
+  const color = main.color || DEFAULT_COLOR;
+  const id = `main-${main.slug}`;
   return (
-    <Reveal as="li" delay={delay} className="min-w-0">
-      <article className="group relative flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-white p-6 shadow-card transition-all duration-300 hover:-translate-y-1 hover:shadow-card-hover">
+    <Reveal as="section" delay={delay} aria-labelledby={id} className="card overflow-hidden p-0">
+      <header className="relative flex flex-wrap items-center gap-3 border-b border-line p-4 sm:gap-4 sm:p-5">
         <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-1" style={{ background: `linear-gradient(90deg, ${color}, color-mix(in srgb, ${color} 40%, #6D4AFF))` }} />
-        <span aria-hidden="true" className="pointer-events-none absolute -top-16 -right-16 size-40 rounded-full opacity-[0.07] transition-opacity duration-500 group-hover:opacity-20" style={{ backgroundColor: color }} />
-        <div className="flex items-start gap-4">
-          <span className="grid size-14 shrink-0 place-items-center rounded-2xl text-white shadow-md transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-3"
-            style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #08264D))` }}>
-            <Icon name={c.icon} className="size-7" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-xl font-extrabold text-navy">
-              {/* Stretched link: the whole card opens the category; subcategory chips sit above it */}
-              <Link to={url} className="after:absolute after:inset-0 after:content-[''] focus-visible:outline-none group-hover:text-primary">{c.name}</Link>
-            </h2>
-            <span className={'mt-1.5 inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ' + (n ? '' : 'bg-surface text-muted')} style={n ? { backgroundColor: color + '1A', color } : undefined}>
-              {n ? courses(n) : 'Coming soon'}
+        <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-xl text-white shadow-md"
+          style={{ background: `linear-gradient(135deg, ${color}, color-mix(in srgb, ${color} 55%, #08264D))` }}>
+          <Icon name={main.icon} className="size-6" />
+        </span>
+        <div className="min-w-0 flex-1 basis-56">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <h2 id={id} className="font-display text-lg font-extrabold text-navy sm:text-xl">{main.name}</h2>
+            <span className={'inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ' + (main.count ? '' : 'bg-surface text-muted')}
+              style={main.count ? { backgroundColor: color + '1A', color } : undefined}>
+              {main.count ? courses(main.count) : 'Coming soon'}
             </span>
           </div>
+          {main.description && <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted">{main.description}</p>}
         </div>
-        {c.description && <p className="mt-4 text-sm leading-relaxed text-muted">{c.description}</p>}
-        {c.children.length > 0 && (
-          <ul className="relative z-10 mt-4 flex flex-wrap gap-1.5" aria-label={`${c.name} sub-categories`}>
-            {c.children.map((s) => (
-              <li key={s.slug}>
-                <Link to={categoryPath(s.slug)}
-                  className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-ink transition-colors hover:border-primary hover:bg-primary-soft hover:text-primary">
-                  {s.name}{Number(s.course_count) > 0 && <span className="text-muted">· {s.course_count}</span>}
-                </Link>
-              </li>
-            ))}
-          </ul>
+        {main.count > 0 && (
+          <Link to={categoryPath(main.slug)} className="btn-light w-full shrink-0 sm:w-auto" aria-label={`View all ${main.name} courses`}>
+            View all<Icon name="arrowRight" className="size-4" />
+          </Link>
         )}
-        <span aria-hidden="true" className="mt-auto inline-flex items-center gap-1.5 pt-5 text-sm font-bold text-primary">
-          View {n ? 'courses' : 'category'} <Icon name="arrowRight" className="size-4 transition-transform group-hover:translate-x-1" />
-        </span>
-        {/* Visible focus ring for the stretched link */}
-        <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-2xl ring-primary group-has-[a:focus-visible]:ring-2" />
-      </article>
+      </header>
+
+      {main.children.length > 0 ? (
+        <ul className="grid gap-2.5 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3 xl:grid-cols-4" aria-label={`${main.name} categories`}>
+          {main.children.map((s) => <SubCard key={s.slug} s={s} />)}
+        </ul>
+      ) : main.count === 0 ? (
+        <div className="flex flex-col gap-3 p-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <p className="flex items-center gap-2.5 text-muted">
+            <Icon name="sparkles" className="size-5 shrink-0" style={{ color }} />
+            New {main.name} courses are coming soon. Ask us about the next batch.
+          </p>
+          <Link to="/contact" className="inline-flex shrink-0 items-center gap-1.5 font-bold text-primary hover:underline">
+            Send an enquiry<Icon name="arrowRight" className="size-4" />
+          </Link>
+        </div>
+      ) : null}
     </Reveal>
+  );
+}
+
+/** Compact icon-left sub-category row: icon tile, name, course count. */
+function SubCard({ s }) {
+  const color = s.color || DEFAULT_COLOR;
+  const n = Number(s.course_count || 0);
+  return (
+    <li className="min-w-0">
+      <Link to={categoryPath(s.slug)}
+        className="group flex h-full items-center gap-3 rounded-xl border border-line bg-white p-3 transition-all hover:border-primary/40 hover:shadow-card">
+        <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-lg transition-transform group-hover:scale-105"
+          style={{ backgroundColor: color + '1A', color }}>
+          <Icon name={s.icon} className="size-5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-bold text-navy transition-colors group-hover:text-primary">{s.name}</span>
+          <span className="mt-0.5 block text-xs text-muted">{courses(n)}</span>
+        </span>
+        <Icon name="chevronRight" className="size-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+      </Link>
+    </li>
   );
 }

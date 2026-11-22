@@ -8,9 +8,12 @@
  *   api/cms.php sitemaps     which URLs are indexable, with lastmod dates from the database
  *   admin/seo.php            SEO health dashboard, URL-wise metadata sheet and CSV export
  *
- * Every text comes from the site's own data (courses, categories, CMS pages, settings) - nothing is
- * invented: ratings only from approved reviews, no FAQPage markup (Google shows FAQ rich results only for
- * government and health sites), opening hours only when entered in schema.org form (e.g. "Mo-Sa 09:00-19:00").
+ * Every text comes from the site's own data (courses, categories, CMS pages, settings, the ISO certificate) -
+ * nothing is invented: ratings only from approved reviews, FAQPage only for questions and answers the page
+ * really shows (Google shows FAQ rich results only for government and health sites; Bing and AI answer
+ * engines still read them), opening hours only from the office hours setting (e.g. "Mon-Sat, 8:00 AM - 8:00 PM").
+ * Every indexable page gets one page node (WebPage or a subtype) linked to the WebSite, its breadcrumb and
+ * its main entity, so the JSON-LD of a URL forms one connected @graph.
  * Admin → SEO → Page SEO rows (seo_pages) override the computed values of their path.
  */
 declare(strict_types=1);
@@ -21,6 +24,9 @@ if (!defined('LAXYAM_BOOTSTRAPPED')) {
 }
 
 require_once APP_ROOT . '/includes/catalog.php';
+
+/** schema.org page types: a JSON-LD node of one of these types (with the page's own @id) is the page node. */
+const SEO_PAGE_TYPES = ['WebPage', 'CollectionPage', 'AboutPage', 'ContactPage', 'FAQPage', 'ItemPage', 'ProfilePage', 'SearchResultsPage'];
 
 /** Account, checkout and exam-room routes: never indexed (robots.txt disallows them as well). */
 const SEO_PRIVATE_RE = '#^/(dashboard|learn|checkout|payment|enrolled|login|register|forgot-password|reset-password|verify-email|mock-tests/[^/]+/(attempt|result))(/|$)#';
@@ -93,7 +99,8 @@ function seo_site(): array
     }
     $handle = preg_match('#^https://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/?$#i', $social['x'] ?? '', $m) ? '@' . $m[1] : null;
     $address = trim((string) setting('address', ''));
-    $parts = array_values(array_filter(array_map('trim', explode(',', $address))));
+    // "Badarpur, New Delhi" for descriptions: the PIN code at the end is left out
+    $parts = array_values(array_filter(array_map('trim', explode(',', (string) preg_replace('/\s*-?\s*\d{6}\s*$/', '', $address)))));
     return $s = [
         'name' => (string) setting('site_name', 'Laxyam Academy'),
         'url' => app_url(''),
@@ -131,6 +138,9 @@ function seo_default_image(): array
     return [app_url('assets/icons/icon-512.png'), 512, 512];
 }
 
+/** Course order of the whole catalogue: grouped by main category (Government Exam Preparation first), like the /courses page. */
+const SEO_CATALOGUE_ORDER = 'COALESCE((SELECT mp.sort_order FROM course_categories mp WHERE mp.id = cat.parent_id), cat.sort_order), c.is_featured DESC, c.sort_order, c.id';
+
 /** Published courses (card shape) of a category and its subcategories, or of every category (null). */
 function seo_courses(?int $categoryId = null): array
 {
@@ -138,17 +148,118 @@ function seo_courses(?int $categoryId = null): array
     $key = (string) $categoryId;
     if (!isset($cache[$key])) {
         $cache[$key] = $categoryId === null
-            ? fetch_course_cards('1=1', [], 'cat.sort_order, c.is_featured DESC, c.sort_order, c.id', 100)
+            ? fetch_course_cards('1=1', [], SEO_CATALOGUE_ORDER, 100)
             : fetch_course_cards('(cat.id = ? OR cat.parent_id = ?)', [$categoryId, $categoryId], 'c.is_featured DESC, c.sort_order, c.id', 100);
     }
     return $cache[$key];
 }
 
-/** Active top-level categories that have published courses (menus hide the empty ones too). */
+/** Every active category (fetch_course_categories(), cached per request), incl. those without courses. */
+function seo_all_categories(): array
+{
+    static $all = null;
+    return $all ??= fetch_course_categories();
+}
+
+/**
+ * Active categories that have published courses, flat in catalogue order: each main category (Government
+ * Exam Preparation, Skill Development) followed by its sub-categories. Menus hide the empty ones too.
+ */
 function seo_categories(): array
 {
     static $cats = null;
-    return $cats ??= array_values(array_filter(fetch_course_categories(), fn($c) => $c['parent_id'] === null && $c['course_count'] > 0));
+    return $cats ??= array_values(array_filter(seo_all_categories(), fn($c) => $c['course_count'] > 0));
+}
+
+/**
+ * The two-level catalogue (course_category_tree()) with only the sub-categories that have published courses.
+ * Main categories without courses are left out unless $withEmpty (a main presented as a section may say
+ * "coming soon"; it is never linked as if it had courses).
+ */
+function seo_category_tree(bool $withEmpty = false): array
+{
+    static $tree = null;
+    $tree ??= array_map(fn($m) => array_merge($m, ['children' => array_values(array_filter($m['children'], fn($c) => $c['count'] > 0))]), course_category_tree());
+    return $withEmpty ? $tree : array_values(array_filter($tree, fn($m) => $m['count'] > 0));
+}
+
+/** Sub-categories with published courses of a main category; [] for a sub-category or an unknown slug. */
+function seo_category_children(string $mainSlug): array
+{
+    foreach (seo_category_tree(true) as $m) {
+        if ($m['slug'] === $mainSlug) {
+            return $m['children'];
+        }
+    }
+    return [];
+}
+
+/**
+ * Whether a category (a row with slug and parent_slug) is Skill Development or one of its sub-categories.
+ * Everything else is government exam coaching ("coaching" wording is used only there).
+ */
+function seo_is_skill(array $cat): bool
+{
+    return (($cat['parent_slug'] ?? null) ?: ($cat['slug'] ?? '')) === 'skill-development';
+}
+
+/** "A, B and C"; with $max, "A, B, C and more" when there are more names. */
+function seo_name_list(array $names, int $max = 0): string
+{
+    $names = array_values(array_filter(array_map('strval', $names), fn($n) => $n !== ''));
+    if ($max > 0 && count($names) > $max) {
+        return implode(', ', array_slice($names, 0, $max)) . ' and more';
+    }
+    return count($names) > 1 ? implode(', ', array_slice($names, 0, -1)) . ' and ' . end($names) : ($names[0] ?? '');
+}
+
+/**
+ * "Government Exam Preparation (Railway, SSC, Banking and more) and Skill Development (English Speaking, …)"
+ * from the live catalogue, for descriptions. Exam names come before the foundation courses.
+ */
+function seo_catalogue_summary(int $max = 3): string
+{
+    $parts = [];
+    foreach (seo_category_tree() as $m) {
+        $subs = $m['children'];
+        usort($subs, fn($a, $b) => (int) str_ends_with($a['slug'], '-foundation') <=> (int) str_ends_with($b['slug'], '-foundation')); // stable (PHP 8)
+        $parts[] = $m['name'] . ($subs ? ' (' . seo_name_list(array_column($subs, 'name'), $max) . ')' : '');
+    }
+    return seo_name_list($parts);
+}
+
+/**
+ * A meta description that fits $max characters without a cut: the first candidate that fits (longest first),
+ * then each extra sentence that still fits. When none fits, the last candidate is shortened.
+ */
+function seo_fit(array $candidates, array $extras = [], int $max = 160): string
+{
+    $d = null;
+    foreach ($candidates as $c) {
+        if (mb_strlen($c) <= $max) {
+            $d = $c;
+            break;
+        }
+    }
+    $d ??= seo_text((string) end($candidates), $max);
+    foreach ($extras as $x) {
+        if (mb_strlen($d . ' ' . $x) <= $max) {
+            $d .= ' ' . $x;
+        }
+    }
+    return $d;
+}
+
+/** Breadcrumb trail of a course page: Home › Courses › main category › sub-category › course (row from course_card_columns()). */
+function seo_course_crumbs(array $row): array
+{
+    return array_values(array_filter([
+        ['Home', '/'],
+        ['Courses', '/courses'],
+        !empty($row['category_parent_slug']) ? [(string) $row['category_parent_name'], seo_category_path((string) $row['category_parent_slug'])] : null,
+        [(string) $row['category_name'], seo_category_path((string) $row['category_slug'])],
+        [(string) $row['title'], '/courses/' . $row['slug']],
+    ]));
 }
 
 /** Public path of a course category landing page. */
@@ -169,13 +280,31 @@ function seo_iso_duration(?string $label): ?string
     };
 }
 
-/** Items that look like a course price for people: "₹7,499" or "Free", with the regular price when on offer. */
+/**
+ * Items that look like a course price for people: "₹7,499" or "Free", with the regular price when on offer.
+ * An Apply Now-only course without a price says "Fee on request" (never "Free").
+ */
 function seo_price_label(array $card): string
 {
+    if (!empty($card['fee_on_request'])) {
+        return 'Fee on request';
+    }
     if ($card['is_free']) {
         return 'Free';
     }
     return seo_money((float) $card['price']) . ($card['original_price'] ? ' (regular ' . seo_money((float) $card['original_price']) . ')' : '');
+}
+
+/**
+ * Price fields of a schema.org Offer: the fee in INR (0 for a free course). A fee-on-request course gets no
+ * price at all (a 0 would claim it is free); the counsellor shares the fee.
+ */
+function seo_offer_price(array $card): array
+{
+    if (!empty($card['fee_on_request'])) {
+        return ['description' => 'Fee on request'];
+    }
+    return ['price' => $card['is_free'] ? 0 : (float) $card['price'], 'priceCurrency' => 'INR'];
 }
 
 // ------------------------------------------------------------------
@@ -199,9 +328,43 @@ function seo_postal_address(): ?array
         'streetAddress' => $street !== '' ? $street : $s['address'],
         'addressLocality' => preg_match('/\bNew Delhi\b/i', $s['address']) ? 'New Delhi' : (preg_match('/\bDelhi\b/i', $s['address']) ? 'Delhi' : null),
         'addressRegion' => preg_match('/\bDelhi\b/i', $s['address']) ? 'Delhi' : null,
-        'postalCode' => preg_match('/\b(\d{6})\b/', $s['address'], $m) ? $m[1] : null,
+        'postalCode' => seo_postal_code(),
         'addressCountry' => 'IN',
     ]);
+}
+
+/**
+ * PIN code of the centre: from the address setting, else from the registered office address
+ * (Settings → Company & Invoicing) when that is in the same locality, e.g. both in "Badarpur".
+ */
+function seo_postal_code(): ?string
+{
+    $address = seo_site()['address'];
+    if (preg_match('/\b(\d{6})\b/', $address, $m)) {
+        return $m[1];
+    }
+    $parts = array_values(array_filter(array_map('trim', explode(',', $address))));
+    $locality = count($parts) >= 2 ? $parts[count($parts) - 2] : '';
+    $office = (string) setting('company_registered_address', '');
+    // (no PIN in the centre address: use the registered office's when it is in the same locality)
+    if ($locality !== '' && stripos($office, $locality) !== false && preg_match('/\b(\d{6})\b/', $office, $m)) {
+        return $m[1];
+    }
+    return null;
+}
+
+/** FAQPage from [{q, a}] or [{question, answer}] rows that the page shows (null when there are none). */
+function seo_faq_node(array $faqs, string $id): ?array
+{
+    $items = [];
+    foreach ($faqs as $f) {
+        $q = seo_text((string) ($f['q'] ?? $f['question'] ?? ''), 500);
+        $a = seo_text((string) ($f['a'] ?? $f['answer'] ?? ''), 5000);
+        if ($q !== '' && $a !== '') {
+            $items[] = ['@type' => 'Question', 'name' => $q, 'acceptedAnswer' => ['@type' => 'Answer', 'text' => $a]];
+        }
+    }
+    return $items ? ['@type' => 'FAQPage', '@id' => $id, 'mainEntity' => $items] : null;
 }
 
 /**
@@ -215,24 +378,106 @@ function seo_org_node(bool $full = true): array
     if (!$full) {
         return $ref;
     }
-    // schema.org openingHours only when the admin typed it in that form, e.g. "Mo-Sa 09:00-19:00"
-    $day = '(Mo|Tu|We|Th|Fr|Sa|Su)';
-    $hours = array_values(array_filter(array_map('trim', preg_split('/[;\n]/', $s['hours'])), fn($h) => preg_match("/^{$day}(-{$day})?(,{$day}(-{$day})?)* \\d{2}:\\d{2}-\\d{2}:\\d{2}$/", $h)));
+    $hours = seo_opening_hours($s['hours']);
+    // Company identification number (MCA format, e.g. U85491DL2026PTC470370) from Settings → Company & Invoicing
+    $cin = strtoupper(trim((string) setting('company_cin', '')));
+    $cards = seo_courses();
+    $prices = array_map(fn($c) => (float) $c['price'], array_filter($cards, fn($c) => !$c['is_free'] && (float) $c['price'] > 0));
+    [$image] = seo_default_image();
     return $ref + array_filter([
         'legalName' => $s['legal_name'] ?: null,
+        'slogan' => trim((string) setting('tagline', '')) ?: null,
         'logo' => ['@type' => 'ImageObject', 'url' => $s['logo']],
-        'image' => $s['logo'],
+        'image' => $image,
         'description' => seo_text(setting('default_seo_description', ''), 300) ?: null,
         'telephone' => $s['phone'] ?: null,
         'email' => $s['email'] ?: null,
         'address' => seo_postal_address(),
         'hasMap' => seo_map_url(),
-        'openingHours' => $hours ?: null,
+        'openingHoursSpecification' => $hours ?: null,
+        'priceRange' => $prices ? (min($prices) === max($prices) ? seo_money(min($prices)) : seo_money(min($prices)) . ' - ' . seo_money(max($prices))) : null,
+        'currenciesAccepted' => $prices ? 'INR' : null,
+        // Main categories and their sub-categories that have courses (Government Exam Preparation, SSC, …, Skill Development, …)
+        'knowsAbout' => array_column(seo_categories(), 'name') ?: null,
+        'identifier' => preg_match('/^[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}$/', $cin)
+            ? ['@type' => 'PropertyValue', 'propertyID' => 'CIN', 'name' => 'Corporate Identification Number', 'value' => $cin] : null,
+        'hasCertification' => seo_certification_node(),
         'sameAs' => array_values($s['social']) ?: null,
         'contactPoint' => $s['phone'] ? [array_filter([
             '@type' => 'ContactPoint', 'contactType' => 'admissions', 'telephone' => $s['phone'], 'email' => $s['email'] ?: null,
             'areaServed' => 'IN', 'availableLanguage' => ['English', 'Hindi'],
         ])] : null,
+        // The published courses as the centre's catalogue
+        'hasOfferCatalog' => $cards ? [
+            '@type' => 'OfferCatalog', 'name' => 'Courses at ' . $s['name'], 'url' => seo_url('/courses'),
+            'itemListElement' => array_map(fn($c) => ['@type' => 'Offer', 'url' => seo_url('/courses/' . $c['slug'])] + seo_offer_price($c) + [
+                'itemOffered' => array_filter([
+                    '@type' => 'Course', '@id' => seo_url('/courses/' . $c['slug']) . '#course', 'name' => $c['title'], 'url' => seo_url('/courses/' . $c['slug']),
+                    'description' => seo_text((string) ($c['short_description'] ?: $c['subtitle'] ?: $c['title']), 300),
+                    'provider' => ['@id' => seo_org_id()],
+                ]),
+            ], $cards),
+        ] : null,
+    ]);
+}
+
+/**
+ * OpeningHoursSpecification nodes from the office hours setting, one per line or ";"-separated part:
+ * "Mon-Sat, 8:00 AM - 8:00 PM", "Monday to Saturday 8am to 8pm", "Mo-Sa 08:00-20:00", "Sun 10 AM - 2 PM".
+ * Parts it cannot read are left out (never guessed).
+ */
+function seo_opening_hours(string $text): array
+{
+    $names = ['mo' => 'Monday', 'tu' => 'Tuesday', 'we' => 'Wednesday', 'th' => 'Thursday', 'fr' => 'Friday', 'sa' => 'Saturday', 'su' => 'Sunday'];
+    $keys = array_keys($names);
+    $time = '(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?';
+    $clock = function (string $h, string $min, string $ap): ?string {
+        $h = (int) $h;
+        $ap = str_replace('.', '', $ap);
+        if ($ap === 'pm' && $h < 12) {
+            $h += 12;
+        } elseif ($ap === 'am' && $h === 12) {
+            $h = 0;
+        }
+        return $h <= 24 && (int) $min < 60 ? sprintf('%02d:%02d', $h, (int) $min) : null;
+    };
+    $out = [];
+    foreach (preg_split('/[;\n]+/', $text) as $part) {
+        $p = strtolower(trim(str_replace(['–', '—'], '-', $part)));
+        if (!preg_match('/^(mo|tu|we|th|fr|sa|su)[a-z]*\.?\s*(?:(?:-|to)\s*(mo|tu|we|th|fr|sa|su)[a-z]*\.?)?\s*[,:]?\s*(.+)$/', $p, $d)
+            || !preg_match("/^{$time}\\s*(?:-|to)\\s*{$time}$/", trim($d[3]), $t)) {
+            continue;
+        }
+        $from = array_search($d[1], $keys, true);
+        $to = $d[2] !== '' ? array_search($d[2], $keys, true) : $from;
+        $opens = $clock($t[1], $t[2] ?? '', $t[3] ?? '');
+        $closes = $clock($t[4], $t[5] ?? '', $t[6] ?? '');
+        if ($to < $from || !$opens || !$closes) {
+            continue;
+        }
+        $out[] = ['@type' => 'OpeningHoursSpecification', 'dayOfWeek' => array_map(fn($k) => $names[$k], array_slice($keys, $from, $to - $from + 1)),
+            'opens' => $opens, 'closes' => $closes];
+    }
+    return $out;
+}
+
+/** The ISO certificate shown on the About page (admin → Settings → Company & Invoicing) as a schema.org Certification. */
+function seo_certification_node(): ?array
+{
+    $c = function_exists('iso_certificate') ? iso_certificate() : null;
+    if (!$c || $c['number'] === '') {
+        return null;
+    }
+    return array_filter([
+        '@type' => 'Certification',
+        'name' => trim($c['standard'] . ' ' . $c['system']),
+        'certificationIdentification' => $c['number'],
+        'certificationStatus' => 'https://schema.org/CertificationActive',
+        'issuedBy' => $c['body'] !== '' ? ['@type' => 'Organization', 'name' => $c['body']] : null,
+        'validFrom' => $c['issued_on'],
+        'expires' => $c['valid_until'],
+        'url' => seo_url('/about') . '#iso-certification',
+        'image' => $c['image_url'],
     ]);
 }
 
@@ -278,9 +523,9 @@ function seo_course_node(array $row, array $card, array $syllabus): array
     };
     $offer = array_filter([
         '@type' => 'Offer',
+        // a fee-on-request course is not free: "Paid" without a price (the counsellor shares the fee)
         'category' => $card['is_free'] ? 'Free' : 'Paid',
-        'price' => $card['is_free'] ? 0 : (float) $card['price'],
-        'priceCurrency' => 'INR',
+        ...seo_offer_price($card),
         'url' => $url,
         'availability' => 'https://schema.org/InStock',
         // the sale price ends with the offer window
@@ -312,22 +557,72 @@ function seo_course_node(array $row, array $card, array $syllabus): array
 // Category landing pages (/categories/<slug>)
 // ------------------------------------------------------------------
 
-/** An active course category by slug, with its parent. */
+/**
+ * An active course category by slug, with its main category (parent_slug / parent_name are null for a main
+ * category). A sub-category of a switched-off main category is not found, like on the website.
+ */
 function seo_category(string $slug): ?array
 {
     $hasIntro = (bool) db_value("SHOW COLUMNS FROM course_categories LIKE 'intro'");
     return db_one(
-        'SELECT c.id, c.slug, c.name, c.short_name, c.description, c.color, c.icon, c.seo_title, c.seo_description, c.updated_at, '
+        'SELECT c.id, c.parent_id, c.slug, c.name, c.short_name, c.description, c.color, c.icon, c.seo_title, c.seo_description, c.updated_at, '
         . ($hasIntro ? 'c.intro' : 'NULL AS intro') . ', p.slug AS parent_slug, p.name AS parent_name
          FROM course_categories c LEFT JOIN course_categories p ON p.id = c.parent_id
-         WHERE c.slug = ? AND c.is_active = 1',
+         WHERE c.slug = ? AND c.is_active = 1 AND (c.parent_id IS NULL OR p.is_active = 1)',
         [$slug]
     );
 }
 
+/** "What is the fee for SSC coaching?" ("coaching" only for government exams; Skill Development has courses). */
+function seo_fee_question(array $cat, int $courses, bool $isMain): string
+{
+    $name = $cat['name'];
+    if (!seo_is_skill($cat)) {
+        return $isMain ? 'What are the fees for government exam coaching?' : "What is the fee for {$name} coaching?";
+    }
+    return $courses === 1 && !$isMain ? "What is the fee for the {$name} course?" : "What is the fee for {$name} courses?";
+}
+
+/**
+ * Fee answer from the real course fees. $summary (a main category page): the fee range instead of every
+ * course. Fee-on-request courses say so (never "Free"): the counsellor shares the fee after Apply Now.
+ */
+function seo_fee_answer(array $cards, bool $summary): string
+{
+    $priced = array_values(array_filter($cards, fn($c) => empty($c['fee_on_request'])));
+    $onRequest = array_values(array_filter($cards, fn($c) => !empty($c['fee_on_request'])));
+    $ask = 'submit the Apply Now form on the course page and a counsellor will call you with the fee and batch details';
+    if (!$priced) {
+        return (count($onRequest) === 1 ? 'The fee for ' . $onRequest[0]['title'] . ' is' : 'The fee for these courses is') . " shared on request: {$ask}.";
+    }
+    if ($summary) {
+        $paid = array_map(fn($c) => (float) $c['price'], array_filter($priced, fn($c) => !$c['is_free']));
+        $free = count($priced) - count($paid);
+        $parts = [];
+        if ($paid) {
+            $parts[] = min($paid) === max($paid) ? 'The course fee is ' . seo_money(min($paid)) : 'Course fees range from ' . seo_money(min($paid)) . ' to ' . seo_money(max($paid)) . ', depending on the course';
+        }
+        if ($free) {
+            $parts[] = $paid ? ($free === 1 ? 'one course is free' : "{$free} courses are free") : ($free === 1 ? 'The course is free' : 'These courses are free');
+        }
+        $a = implode(', and ', $parts);
+        if ($onRequest) {
+            $a .= '. For ' . (count($onRequest) === 1 ? 'one course' : count($onRequest) . ' courses') . " the fee is shared on request: {$ask}";
+        }
+    } else {
+        $a = implode('; ', array_map(fn($c) => $c['title'] . ': ' . seo_price_label($c), $priced));
+        if ($onRequest) {
+            $a .= '; ' . seo_name_list(array_column($onRequest, 'title')) . ": fee on request ({$ask})";
+        }
+    }
+    return $a . '. The current fee and any admission or registration fee are shown on each course page.';
+}
+
 /**
  * Questions and answers for a category page, generated from the category's real courses and the
- * contact settings, so they change with the catalogue. (Shown on the page - not marked up as FAQPage.)
+ * contact settings, so they change with the catalogue. Shown on the page and marked up as its FAQPage.
+ * A main category page stays short: it names its sub-categories (each has its own page with every
+ * course and fee) and gives the fee range.
  */
 function seo_category_faqs(array $cat, array $cards): array
 {
@@ -337,11 +632,19 @@ function seo_category_faqs(array $cat, array $cards): array
     $s = seo_site();
     $name = $cat['name'];
     $faqs = [];
-    $list = implode('; ', array_map(fn($c) => $c['title'] . ($c['duration'] ? ' (' . $c['duration'] . ')' : ''), $cards));
-    $faqs[] = ['q' => "Which {$name} courses does {$s['name']} offer?",
-        'a' => count($cards) === 1 ? "{$s['name']} offers one {$name} course: {$list}." : "{$s['name']} offers " . count($cards) . " {$name} courses: {$list}."];
-    $faqs[] = ['q' => "What is the fee for {$name} coaching?",
-        'a' => implode('; ', array_map(fn($c) => $c['title'] . ': ' . seo_price_label($c), $cards)) . '. The current fee and any admission or registration fee are shown on each course page.'];
+    $subs = empty($cat['parent_slug']) ? seo_category_children((string) $cat['slug']) : [];
+    $n = count($cards);
+    if ($subs) {
+        $list = seo_name_list(array_map(fn($c) => $c['name'] . ($c['count'] > 1 ? " ({$c['count']} courses)" : ''), $subs));
+        $faqs[] = ['q' => "Which {$name} courses does {$s['name']} offer?",
+            'a' => "{$s['name']} offers {$n} {$name} " . ($n === 1 ? 'course' : 'courses') . (count($subs) > 1 ? ' in ' . count($subs) . ' categories' : '')
+                . ": {$list}. " . (seo_is_skill($cat) ? 'Open a category to see what each course covers and to apply.' : 'Open a category to see its courses, fees and syllabus.')];
+    } else {
+        $list = implode('; ', array_map(fn($c) => $c['title'] . ($c['duration'] ? ' (' . $c['duration'] . ')' : ''), $cards));
+        $faqs[] = ['q' => "Which {$name} courses does {$s['name']} offer?",
+            'a' => $n === 1 ? "{$s['name']} offers one {$name} course: {$list}." : "{$s['name']} offers {$n} {$name} courses: {$list}."];
+    }
+    $faqs[] = ['q' => seo_fee_question($cat, $n, (bool) $subs), 'a' => seo_fee_answer($cards, (bool) $subs)];
 
     $offline = array_filter($cards, fn($c) => $c['course_type'] === 'offline');
     if ($offline && $s['address'] !== '') {
@@ -370,15 +673,45 @@ function seo_category_faqs(array $cat, array $cards): array
     return $faqs;
 }
 
+/**
+ * Categories to link from a category page, all with published courses: for a sub-category its sister
+ * sub-categories (same main category) and then the other main category; for a main category its
+ * sub-categories (or the other main category when it has none).
+ * Shape: [{slug, name, short_name, count, color, icon, is_main}]
+ */
+function seo_related_categories(array $cat): array
+{
+    $live = seo_categories();
+    $id = (int) $cat['id'];
+    $parentId = isset($cat['parent_id']) ? (int) $cat['parent_id'] : null; // null for a main category
+    $otherMains = array_filter($live, fn($c) => $c['parent_id'] === null && $c['id'] !== $id && $c['id'] !== $parentId);
+    if ($parentId === null) {
+        $related = array_filter($live, fn($c) => $c['parent_id'] === $id) ?: $otherMains;
+    } else {
+        $related = array_merge(array_filter($live, fn($c) => $c['parent_id'] === $parentId && $c['id'] !== $id), $otherMains);
+    }
+    return array_values(array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'short_name' => $c['short_name'], 'count' => $c['course_count'],
+        'color' => $c['color'], 'icon' => $c['icon'], 'is_main' => $c['parent_id'] === null], $related));
+}
+
 /** Category data for the React page (api/courses.php list): intro, generated FAQs, other categories. */
 function seo_category_extras(array $cat): array
 {
     $cards = seo_courses((int) $cat['id']);
+    // The React page already shows the sub-categories (main page) or the sister sub-categories (sub page),
+    // so its "Other categories" are only the OTHER main categories that have courses.
+    $id = (int) $cat['id'];
+    $parentId = isset($cat['parent_id']) ? (int) $cat['parent_id'] : null;
+    $otherMains = array_values(array_filter(seo_related_categories($cat) ?: [], fn($r) => $r['is_main']));
+    if (!$otherMains) {
+        $otherMains = array_values(array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'short_name' => $c['short_name'], 'count' => $c['course_count'],
+            'color' => $c['color'], 'icon' => $c['icon'], 'is_main' => true],
+            array_filter(seo_categories(), fn($c) => $c['parent_id'] === null && $c['id'] !== $id && $c['id'] !== $parentId)));
+    }
     return [
         'intro' => trim((string) ($cat['intro'] ?? '')),
         'faqs' => seo_category_faqs($cat, $cards),
-        'related' => array_values(array_map(fn($c) => ['slug' => $c['slug'], 'name' => $c['name'], 'count' => $c['course_count'], 'color' => $c['color']],
-            array_filter(seo_categories(), fn($c) => $c['slug'] !== $cat['slug'] && $c['slug'] !== ($cat['parent_slug'] ?? null)))),
+        'related' => $otherMains,
     ];
 }
 
@@ -424,28 +757,47 @@ function seo_static_defaults(string $path): ?array
     $s = seo_site();
     $n = $s['name'];
     $area = $s['area'] ?: 'New Delhi';
-    $catNames = array_column(seo_categories(), 'name');
-    $catList = $catNames ? implode(', ', array_slice($catNames, 0, -1)) . (count($catNames) > 1 ? ' and ' : '') . end($catNames) : '';
+    // The live catalogue: Government Exam Preparation (SSC, Railway, …) and Skill Development (English Speaking, …)
+    $tree = seo_category_tree();
+    $catList = seo_catalogue_summary();
+    $count = count(seo_courses());
+    $skill = current(array_filter($tree, fn($m) => seo_is_skill($m))) ?: null;
+    $skillNames = $skill ? array_column($skill['children'], 'name') : [];
+    $isExam = fn(array $m) => !seo_is_skill($m);
+    $mainTitle = implode(' & ', array_map(fn($m) => $isExam($m) ? 'Government Exam Coaching' : $m['name'], $tree)) ?: 'Government Exam Coaching';
+    $mainShort = implode(' & ', array_map(fn($m) => $isExam($m) ? 'Govt Exams' : $m['name'], $tree)) ?: 'Govt Exams';
+    $mainH1 = implode(' & ', array_map(fn($m) => $isExam($m) ? 'government exam coaching' : mb_strtolower($m['name']), $tree));
     if (isset(SEO_POLICY_PAGES[$path])) {
         $page = seo_cms_page(SEO_POLICY_PAGES[$path]);
         return $page ? ['title' => ($page['title'] ?? 'Policy') . ' | ' . $n, 'description' => seo_text($page['intro'] ?? '') ?: null, 'h1' => $page['title'] ?? null] : null;
     }
     return match ($path) {
-        '/' => ['title' => "{$n} | Railway, SSC, Banking & Government Exam Coaching",
+        // Strong government exam keywords first; Skill Development is added once it has courses
+        '/' => $skill ? ['title' => "{$n} | SSC, Railway, Banking Coaching & Skill Development",
+            'description' => seo_fit(["Offline coaching for Railway, SSC, Banking, Police & govt exams, plus " . (seo_name_list(array_slice($skillNames, 0, 2)) ?: $skill['name']) . " training at {$n}, {$area}.",
+                "Offline coaching for Railway, SSC, Banking, Police & govt exams, plus {$skill['name']} courses at {$n}, {$area}."]),
+            'h1' => (string) setting('home_h1', "Government Exam Coaching & Skill Development at {$n}")]
+            : ['title' => "{$n} | Railway, SSC, Banking & Government Exam Coaching",
             'description' => "Prepare for Railway NTPC, Group D, SSC, Banking, Police and Government Exams with {$n}. Join expert-guided offline coaching in {$area}.",
             'h1' => (string) setting('home_h1', 'Achieve Your Government Job Dream with ' . $n)],
-        '/courses' => ['title' => "Government Exam Coaching Courses in Delhi | {$n}",
-            'description' => seo_text(count(seo_courses()) . " courses at {$n}, {$area}" . ($catList ? ": {$catList}" : '') . '. Compare fees, duration and syllabus, then enrol online or apply for counselling.'),
-            'h1' => 'Government exam coaching courses'],
-        '/categories' => ['title' => "Courses by Exam Category | {$n}",
-            'description' => seo_text("Choose your exam: {$catList}. Offline classroom coaching at {$n}, {$area}."), 'h1' => 'Exam categories'],
+        '/courses' => ['title' => "Courses: {$mainTitle} | {$n}",
+            'description' => $catList === '' ? "Courses at {$n}, {$area}. Compare fees, duration and syllabus, then enrol online or apply for counselling."
+                : seo_fit(["{$count} courses at {$n}, {$area}: {$catList}.", "{$count} courses at {$n}: {$catList}.", "{$count} courses at {$n}: " . seo_catalogue_summary(2) . '.',
+                    "{$count} courses at {$n}: " . seo_catalogue_summary(1) . '.'], ['Compare fees, duration and syllabus, then enrol online or apply for counselling.', 'Compare fees and syllabus.']),
+            'h1' => $mainH1 !== '' ? ucfirst($mainH1) . ' courses' : 'Courses'],
+        '/categories' => ['title' => "Course Categories: {$mainShort} | {$n}",
+            'description' => $catList === '' ? "Course categories at {$n}, {$area}."
+                : seo_fit(["Browse courses by category: {$catList}.", 'Browse courses by category: ' . seo_catalogue_summary(2) . '.', 'Course categories: ' . seo_catalogue_summary(1) . '.'],
+                    ["Offline classes at {$n}, {$area}.", "Classes at {$n}."]), 'h1' => 'Course categories'],
         '/about' => ['title' => "About {$n} - Coaching Institute in {$area}",
-            'description' => seo_text((seo_cms_page('about')['intro'] ?? '') ?: "{$n} is a coaching institute in {$area} for government job exams."), 'h1' => 'About ' . $n],
+            'description' => seo_text((seo_cms_page('about')['intro'] ?? '') ?: "{$n} is a coaching institute in {$area} for government job exams" . ($skill ? ' and skill development' : '') . '.'), 'h1' => 'About ' . $n],
         '/contact' => ['title' => "Contact {$n} - Coaching Institute in " . ($s['area'] ? explode(',', $s['area'])[0] : 'Delhi'),
             'description' => seo_text("Visit {$n}" . ($s['address'] ? ", {$s['address']}" : '') . ($s['phone'] ? ", or call / WhatsApp {$s['phone']}" : '') . ' for admission, batch timings and fees.'),
             'h1' => 'Contact ' . $n],
         '/admission' => ['title' => "Online Admission Form | {$n}",
-            'description' => seo_text("Apply online for classroom coaching at {$n}, {$area}: SSC, Railway, Banking, Delhi Police and State exams. Our team will call you back."),
+            'description' => seo_text($skill
+                ? "Apply online at {$n}, {$area} for SSC, Railway, Banking, Police & State exam coaching or {$skill['name']} courses. We will call you back."
+                : "Apply online for classroom coaching at {$n}, {$area}: SSC, Railway, Banking, Delhi Police and State exams. Our team will call you back."),
             'h1' => 'Admission form'],
         '/mock-tests' => ['title' => "Mock Tests & Practice Quizzes | {$n}",
             'description' => "Timed online mock tests and practice quizzes for government job exams, with instant scores, from {$n}, {$area}.", 'h1' => 'Mock tests'],
@@ -605,12 +957,72 @@ function seo_finish(array $m): array
         $m['h1'] = 'Page not found';
         $m['body'] = fn() => '<h1>Page not found</h1><p>This page does not exist. Browse our <a href="' . e(seo_url('/courses')) . '">courses</a> or go to the <a href="' . e(seo_url('/')) . '">homepage</a>.</p>';
     }
-    if ($crumb = seo_breadcrumb_node($m['crumbs'])) {
-        $m['jsonld'][] = $crumb;
-    }
     $m['title'] = trim((string) $m['title']);
     $m['description'] = trim((string) $m['description']);
+    $crumb = seo_breadcrumb_node($m['crumbs']);
+    if ($crumb && $m['canonical']) {
+        $crumb = ['@id' => $m['canonical'] . '#breadcrumb'] + $crumb;
+    }
+    if ($m['status'] === 200 && $m['canonical']) {
+        seo_page_graph($m, $crumb);
+    }
+    if ($crumb) {
+        $m['jsonld'][] = $crumb;
+    }
     return $m;
+}
+
+/**
+ * Connects the page's JSON-LD: one page node (an existing WebPage-type node with the page's @id, else a new
+ * WebPage / ItemPage) with url, name, description, image, last change, breadcrumb and main entity, and the
+ * WebSite node it is part of.
+ */
+function seo_page_graph(array &$m, ?array $crumb): void
+{
+    $s = seo_site();
+    $url = (string) $m['canonical'];
+    $base = strtok($url, '?');
+    $idx = null;
+    foreach ($m['jsonld'] as $i => $n) {
+        if (array_intersect((array) ($n['@type'] ?? []), SEO_PAGE_TYPES) && (!isset($n['@id']) || in_array($n['@id'], [$url, $base], true))) {
+            $idx = $i;
+            break;
+        }
+    }
+    // The thing the page is about: the course, the blog post, else the academy on its own pages
+    $main = null;
+    foreach ($m['jsonld'] as $n) {
+        if (in_array($n['@id'] ?? null, [$base . '#course', $base . '#article'], true)) {
+            $main = ['@id' => $n['@id']];
+        }
+    }
+    $page = $idx !== null ? $m['jsonld'][$idx] : ['@type' => in_array($m['kind'], ['course', 'job'], true) ? 'ItemPage' : 'WebPage'];
+    $page = array_merge(['@id' => $url], $page) + array_filter([
+        'url' => $url,
+        'name' => $m['title'],
+        'description' => $m['description'] ?: null,
+        'isPartOf' => ['@id' => $s['url'] . '#website'],
+        'inLanguage' => 'en-IN',
+        'primaryImageOfPage' => $m['image'] ? ['@type' => 'ImageObject', 'url' => $m['image']] : null,
+        'dateModified' => $m['lastmod'] && strtotime((string) $m['lastmod']) ? date(DATE_ATOM, strtotime((string) $m['lastmod'])) : null,
+        'breadcrumb' => $crumb ? ['@id' => $crumb['@id']] : null,
+        'mainEntity' => $main,
+        'about' => in_array($m['path'], ['/', '/about', '/contact'], true) ? ['@id' => seo_org_id()] : null,
+    ]);
+    if ($idx !== null) {
+        unset($m['jsonld'][$idx]);
+    }
+    array_unshift($m['jsonld'], $page);
+    if (!array_filter($m['jsonld'], fn($n) => ($n['@type'] ?? null) === 'WebSite')) {
+        $m['jsonld'][] = seo_website_node();
+    }
+    // WebSite.publisher and Course.provider point at the academy: its business details (without the course
+    // catalogue and certificate of the full node on home, about and contact) keep that reference inside the page
+    if (!array_filter($m['jsonld'], fn($n) => ($n['@id'] ?? null) === seo_org_id())) {
+        $m['jsonld'][] = array_intersect_key(seo_org_node(), array_flip(['@type', '@id', 'name', 'url', 'legalName', 'logo', 'image', 'telephone', 'email',
+            'address', 'hasMap', 'openingHoursSpecification', 'priceRange', 'sameAs']));
+    }
+    $m['jsonld'] = array_values($m['jsonld']);
 }
 
 function seo_resolve_course(array &$m, string $slug): void
@@ -618,9 +1030,10 @@ function seo_resolve_course(array &$m, string $slug): void
     $extras = course_extras_enabled();
     $row = db_one('SELECT ' . course_card_columns() . ', c.description, c.learning_outcomes, c.includes, c.faqs, c.seo_title, c.seo_description, c.updated_at, c.is_demo AS demo'
         . ($extras ? ', c.fee_items, c.syllabus, c.info_sections' : ', NULL AS fee_items, NULL AS syllabus, NULL AS info_sections')
-        . ", c.category_id, cat.parent_id AS category_parent_id
+        . ", c.category_id, pcat.id AS category_parent_id
          FROM courses c JOIN course_categories cat ON cat.id = c.category_id AND cat.is_active = 1
-         WHERE c.slug = ? AND c.status = 'published'", [$slug]);
+         LEFT JOIN course_categories pcat ON pcat.id = cat.parent_id
+         WHERE c.slug = ? AND c.status = 'published' AND (cat.parent_id IS NULL OR pcat.is_active = 1)", [$slug]); // main category switched on too
     if (!$row) {
         $m['status'] = 404;
         return;
@@ -641,8 +1054,12 @@ function seo_resolve_course(array &$m, string $slug): void
         $m['robots'] = 'noindex,follow';
         $m['noindex_reason'] = 'Demo content';
     }
-    $m['crumbs'] = [['Home', '/'], ['Courses', '/courses'], [$row['category_name'], seo_category_path($row['category_slug'])], [$row['title'], '/courses/' . $slug]];
+    $m['crumbs'] = seo_course_crumbs($row); // Home › Courses › main category › sub-category › course
     $m['jsonld'][] = seo_course_node($row, $card, $syllabus);
+    // The course's own questions and answers (the FAQs section of the course page)
+    if ($faq = seo_faq_node(json_decode_array($row['faqs']), seo_url('/courses/' . $slug) . '#faq')) {
+        $m['jsonld'][] = $faq;
+    }
     $m['body'] = fn() => seo_body_course($row, $card, $syllabus);
 }
 
@@ -679,6 +1096,9 @@ function seo_resolve_category(array &$m, string $slug, array $query): void
         'description' => $m['description'], 'isPartOf' => ['@id' => $s['url'] . '#website'], 'about' => ['@id' => seo_org_id()],
         'mainEntity' => seo_course_list_node($cards, $cat['name'] . ' courses'),
     ]);
+    if ($faq = seo_faq_node(seo_category_faqs($cat, $cards), seo_url(seo_category_path($slug)) . '#faq')) {
+        $m['jsonld'][] = $faq;
+    }
     $m['body'] = fn() => seo_body_category($cat, $cards);
 }
 
@@ -894,15 +1314,24 @@ function seo_resolve_static(array &$m, array $query): void
         $m['lastmod'] = seo_cms_page(SEO_POLICY_PAGES[$path] ?? 'about')['updated_at'] ?? null;
     }
     if ($path === '/') {
+        // The homepage opens with the course slider: the course list is its main content
+        $m['jsonld'][] = array_filter(['@type' => 'WebPage', 'mainEntity' => seo_course_list_node(seo_courses(), 'Courses at ' . $s['name'])]);
         $m['jsonld'][] = seo_org_node();
         $m['jsonld'][] = seo_website_node();
         $m['lastmod'] = db_value("SELECT MAX(updated_at) FROM courses WHERE status = 'published'") ?: null;
+    } elseif ($path === '/faq') {
+        $faq = seo_faq_node(db_all('SELECT question, answer FROM faqs WHERE is_active = 1 ORDER BY sort_order, id LIMIT 100'), seo_url('/faq'));
+        if ($faq) {
+            $m['jsonld'][] = $faq;
+        }
     } elseif (in_array($path, ['/contact', '/about'], true)) {
         $m['jsonld'][] = seo_org_node();
         $m['jsonld'][] = ['@type' => $path === '/contact' ? 'ContactPage' : 'AboutPage', 'url' => seo_url($path), 'name' => $m['title'], 'about' => ['@id' => seo_org_id()]];
     }
     if ($path !== '/') {
-        $m['crumbs'] = [['Home', '/'], [trim((string) preg_replace('/\s*\|.*$/', '', $m['h1'] ?: $m['title'])), $path]];
+        // the same short names as on course and category breadcrumbs ("Courses")
+        $label = ['/courses' => 'Courses', '/categories' => 'Course categories'][$path] ?? trim((string) preg_replace('/\s*\|.*$/', '', $m['h1'] ?: $m['title']));
+        $m['crumbs'] = [['Home', '/'], [$label, $path]];
     }
     $m['body'] = fn() => seo_body_static($path, $m);
 }
@@ -921,8 +1350,10 @@ function seo_body_wrap(string $main, array $crumbs): string
 {
     $s = seo_site();
     $nav = [seo_a('/', 'Home'), seo_a('/courses', 'Courses')];
-    foreach (seo_categories() as $c) {
-        $nav[] = seo_a(seo_category_path($c['slug']), $c['name']);
+    // Each main category with its sub-categories that have courses
+    foreach (seo_category_tree() as $top) {
+        $nav[] = seo_a(seo_category_path($top['slug']), $top['name'])
+            . ($top['children'] ? ' (' . implode(', ', array_map(fn($c) => seo_a(seo_category_path($c['slug']), $c['name']), $top['children'])) . ')' : '');
     }
     foreach (['/mock-tests' => 'Mock Tests', '/resources' => 'Free Resources', '/jobs' => 'Govt Jobs', '/blog' => 'Blog'] as $p => $l) {
         if (seo_listing_count($p) > 0) {
@@ -982,7 +1413,8 @@ function seo_body_course(array $row, array $card, array $syllabus): string
     $h = '<article><h1>' . e($row['title']) . '</h1>'
         . ($row['subtitle'] ? '<p><strong>' . e($row['subtitle']) . '</strong></p>' : '')
         . '<p>' . implode(' · ', array_filter([
-            'Category: ' . seo_a(seo_category_path($row['category_slug']), $row['category_name']),
+            'Category: ' . (!empty($row['category_parent_slug']) ? seo_a(seo_category_path($row['category_parent_slug']), (string) $row['category_parent_name']) . ' › ' : '')
+                . seo_a(seo_category_path($row['category_slug']), $row['category_name']),
             $row['duration_label'] ? 'Duration: ' . e($row['duration_label']) : null,
             'Fee: ' . e(seo_price_label($card)),
             e(COURSE_TYPE_LABELS[$row['course_type']] ?? ''),
@@ -1005,26 +1437,78 @@ function seo_body_course(array $row, array $card, array $syllabus): string
     $h .= seo_body_faqs(json_decode_array($row['faqs']));
     $how = course_admission($row) === 'enquiry' ? 'Apply Now on the course page' : 'Enroll Now on the course page' . (course_admission($row) === 'both' ? ', or Apply Now for a free counselling call' : '');
     $h .= '<h2>Admission</h2><p>' . e($how) . '.' . ($s['phone'] ? ' Call or WhatsApp <a href="tel:' . e(preg_replace('/[^\d+]/', '', $s['phone'])) . '">' . e($s['phone']) . '</a>.' : '') . '</p></article>';
-    $related = array_filter(seo_courses((int) ($row['category_parent_id'] ?: $row['category_id'])), fn($c) => $c['slug'] !== $row['slug']);
+    // Related: the same sub-category first, then the rest of the same main category (in catalogue order)
+    $related = [];
+    foreach ([(int) $row['category_id'], (int) ($row['category_parent_id'] ?? 0)] as $catId) {
+        foreach ($catId ? seo_courses($catId) : [] as $c) {
+            if ($c['slug'] !== $row['slug']) {
+                $related[$c['slug']] ??= $c;
+            }
+        }
+    }
     if ($related) {
         $h .= '<h2>Related courses</h2>' . seo_body_course_list(array_slice(array_values($related), 0, 6));
     }
-    return seo_body_wrap($h, [['Home', '/'], ['Courses', '/courses'], [$row['category_name'], seo_category_path($row['category_slug'])], [$row['title'], '/courses/' . $row['slug']]]);
+    return seo_body_wrap($h, seo_course_crumbs($row));
+}
+
+/** "11 courses" / "1 course". */
+function seo_course_count(int $n): string
+{
+    return $n . ' ' . ($n === 1 ? 'course' : 'courses');
 }
 
 function seo_body_category(array $cat, array $cards): string
 {
     $ex = seo_category_extras($cat);
+    $isMain = empty($cat['parent_slug']);
+    $subs = $isMain ? seo_category_children((string) $cat['slug']) : [];
     $h = '<h1>' . e($cat['name']) . ' courses</h1>'
         . ($cat['description'] ? '<p><strong>' . e($cat['description']) . '</strong></p>' : '')
-        . text_to_html($ex['intro'])
-        . '<h2>' . e($cat['name']) . ' courses at ' . e(seo_site()['name']) . '</h2>' . seo_body_course_list($cards)
-        . seo_body_faqs($ex['faqs']);
-    if ($ex['related']) {
-        $h .= '<h2>Other exam categories</h2><ul>' . implode('', array_map(fn($r) => '<li>' . seo_a(seo_category_path($r['slug']), $r['name']) . '</li>', $ex['related'])) . '</ul>';
+        . text_to_html($ex['intro']);
+    if ($subs) {
+        // A main category: one section per sub-category with its courses
+        foreach ($subs as $sub) {
+            $h .= '<h2>' . seo_a(seo_category_path($sub['slug']), $sub['name']) . ' (' . seo_course_count($sub['count']) . ')</h2>'
+                . ($sub['description'] ? '<p>' . e($sub['description']) . '</p>' : '') . seo_body_course_list(seo_courses((int) $sub['id']));
+        }
+        $direct = array_values(array_filter($cards, fn($c) => $c['category']['slug'] === $cat['slug'])); // normally none: courses sit in a sub-category
+        if ($direct) {
+            $h .= '<h2>More ' . e($cat['name']) . ' courses</h2>' . seo_body_course_list($direct);
+        }
+    } elseif ($isMain && !$cards) {
+        $h .= '<p>' . e($cat['name']) . ' courses are coming soon.</p>';
+    } else {
+        $h .= '<h2>' . e($cat['name']) . ' courses at ' . e(seo_site()['name']) . '</h2>' . seo_body_course_list($cards);
+    }
+    $h .= seo_body_faqs($ex['faqs']);
+    // A main category page already links its sub-categories above: it links the other main category here
+    $other = $subs ? array_values(array_filter(seo_category_tree(), fn($m) => $m['slug'] !== $cat['slug'])) : $ex['related'];
+    if ($other) {
+        $h .= '<h2>Other categories</h2><ul>' . implode('', array_map(fn($r) => '<li>' . seo_a(seo_category_path($r['slug']), $r['name']) . '</li>', $other)) . '</ul>';
     }
     $crumbs = array_values(array_filter([['Home', '/'], ['Courses', '/courses'], $cat['parent_slug'] ? [$cat['parent_name'], seo_category_path($cat['parent_slug'])] : null, [$cat['name'], seo_category_path($cat['slug'])]]));
     return seo_body_wrap($h, $crumbs);
+}
+
+/**
+ * The catalogue as text: an h2 per main category with its sub-categories (links with course counts).
+ * A main category without courses is shown as "coming soon", without a link.
+ */
+function seo_body_catalogue(): string
+{
+    $h = '';
+    foreach (seo_category_tree(true) as $m) {
+        if ($m['count'] === 0) {
+            $h .= '<h2>' . e($m['name']) . '</h2><p>Courses coming soon.</p>';
+            continue;
+        }
+        $h .= '<h2>' . seo_a(seo_category_path($m['slug']), $m['name']) . ' (' . seo_course_count($m['count']) . ')</h2>'
+            . ($m['description'] ? '<p>' . e($m['description']) . '</p>' : '')
+            . ($m['children'] ? '<ul>' . implode('', array_map(fn($c) => '<li>' . seo_a(seo_category_path($c['slug']), $c['name']) . ' (' . seo_course_count($c['count']) . ')'
+                . ($c['description'] ? ' - ' . e($c['description']) : '') . '</li>', $m['children'])) . '</ul>' : '');
+    }
+    return $h;
 }
 
 function seo_body_static(string $path, array $m): string
@@ -1035,24 +1519,37 @@ function seo_body_static(string $path, array $m): string
     switch (true) {
         case $path === '/':
             $h .= $intro((string) setting('home_intro', ''));
-            $h .= '<h2>Exam categories</h2><ul>' . implode('', array_map(fn($c) => '<li>' . seo_a(seo_category_path($c['slug']), $c['name'])
-                . ' (' . $c['course_count'] . ' ' . ($c['course_count'] === 1 ? 'course' : 'courses') . ')' . ($c['description'] ? ' - ' . e($c['description']) : '') . '</li>', seo_categories())) . '</ul>';
+            $h .= seo_body_catalogue(); // course categories: an h2 per main category with its sub-categories
             $h .= '<h2>Courses</h2>' . seo_body_course_list(seo_courses());
             break;
         case $path === '/courses':
             $h .= $intro($m['description']);
-            foreach (seo_categories() as $c) {
-                $h .= '<h2>' . seo_a(seo_category_path($c['slug']), $c['name']) . '</h2>' . seo_body_course_list(seo_courses((int) $c['id']));
+            // An h2 per main category, an h3 per sub-category with its courses
+            foreach (seo_category_tree(true) as $main) {
+                if ($main['count'] === 0) {
+                    $h .= '<h2>' . e($main['name']) . '</h2><p>Courses coming soon.</p>';
+                    continue;
+                }
+                $h .= '<h2>' . seo_a(seo_category_path($main['slug']), $main['name']) . '</h2>';
+                foreach ($main['children'] as $sub) {
+                    $h .= '<h3>' . seo_a(seo_category_path($sub['slug']), $sub['name']) . '</h3>' . seo_body_course_list(seo_courses((int) $sub['id']));
+                }
+                $direct = array_values(array_filter(seo_courses((int) $main['id']), fn($c) => $c['category']['slug'] === $main['slug']));
+                if ($direct) {
+                    $h .= seo_body_course_list($direct);
+                }
             }
             break;
         case $path === '/categories':
-            $h .= '<ul>' . implode('', array_map(fn($c) => '<li>' . seo_a(seo_category_path($c['slug']), $c['name']) . ($c['description'] ? ' - ' . e($c['description']) : '') . '</li>', seo_categories())) . '</ul>';
+            $h .= seo_body_catalogue();
             break;
         case $path === '/about' || isset(SEO_POLICY_PAGES[$path]):
             $page = seo_cms_page(SEO_POLICY_PAGES[$path] ?? 'about') ?? [];
             $h .= text_to_html((string) ($page['intro'] ?? ''));
             foreach ($page['sections'] ?? [] as $sec) {
-                $h .= (!empty($sec['heading']) ? '<h2>' . e((string) $sec['heading']) . '</h2>' : '') . text_to_html((string) ($sec['body'] ?? ''));
+                // Sections hold plain text ("body") or editor HTML ("html", e.g. the About page)
+                $h .= (!empty($sec['heading']) ? '<h2>' . e((string) $sec['heading']) . '</h2>' : '')
+                    . (($sec['body'] ?? '') !== '' ? text_to_html((string) $sec['body']) : sanitize_html((string) ($sec['html'] ?? '')));
             }
             break;
         case $path === '/contact':

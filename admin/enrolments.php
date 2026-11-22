@@ -23,7 +23,7 @@ if (($_GET['view'] ?? '') === 'access') {
     require_once APP_ROOT . '/includes/catalog.php';
     $courses = db_all(
         "SELECT c.id, c.title, c.slug, c.status, c.course_type, c.price, c.discount_price, c.validity_days, "
-                . (course_extras_enabled() ? 'c.offer_starts_at, c.offer_ends_at, ' : '') . "p.title AS prerequisite,
+                . (course_extras_enabled() ? 'c.offer_starts_at, c.offer_ends_at, c.admission_mode, ' : '') . "p.title AS prerequisite,
                 SUM(e.status = 'active' AND (e.expires_at IS NULL OR e.expires_at > NOW())) AS active_n,
                 SUM(e.status = 'active' AND e.expires_at > NOW() AND e.expires_at <= NOW() + INTERVAL 7 DAY) AS expiring_n,
                 SUM(e.status = 'expired' OR (e.status = 'active' AND e.expires_at <= NOW())) AS expired_n,
@@ -43,7 +43,7 @@ if (($_GET['view'] ?? '') === 'access') {
           $link = fn(string $status) => 'enrolments.php?course=' . (int) $c['id'] . '&amp;status=' . $status; ?>
         <tr>
           <td data-label="Course"><div class="d1-main sm"><span class="d1-t"><?= e($c['title']) ?></span><?= $c['status'] !== 'published' ? '<div class="d1-sub">' . badge($c['status']) . '</div>' : '' ?></div></td>
-          <td data-label="Access" class="d1-nowrap"><?= $price <= 0 ? '<span class="badge b-green">Free</span>' : 'Paid · ' . e(money($price)) ?></td>
+          <td data-label="Access" class="d1-nowrap"><?= course_fee_on_request($c) ? '<span class="badge b-blue">Fee on request</span> <span class="muted">Apply Now</span>' : ($price <= 0 ? '<span class="badge b-green">Free</span>' : 'Paid · ' . e(money($price))) ?></td>
           <td data-label="Validity" class="d1-nowrap"><?= $c['validity_days'] ? (int) $c['validity_days'] . ' days' : 'Lifetime' ?></td>
           <td data-label="Prerequisite" class="muted"><?= $c['prerequisite'] ? 'Complete “' . e($c['prerequisite']) . '” first' : '—' ?></td>
           <td data-label="Active" class="d1-num"><a href="<?= $link('active') ?>"><?= (int) $c['active_n'] ?></a></td>
