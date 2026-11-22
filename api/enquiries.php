@@ -17,11 +17,14 @@ declare(strict_types=1);
 require __DIR__ . '/config.php';
 
 /** Where a lead came from. Legacy values (hero_card, careers, other) stay accepted for older pages. */
-const ENQUIRY_SOURCES = ['contact_form', 'callback', 'popup', 'course_page', 'newsletter_block', 'chatbot', 'home_cta', 'hero_card', 'careers', 'other'];
+const ENQUIRY_SOURCES = ['contact_form', 'callback', 'popup', 'course_page', 'newsletter_block', 'chatbot', 'home_cta', 'hero_card', 'careers', 'admission_form', 'other'];
 /** These forms collect a phone number for a call back, so they must record explicit consent. */
-const CONSENT_REQUIRED_SOURCES = ['popup', 'course_page'];
+const CONSENT_REQUIRED_SOURCES = ['popup', 'course_page', 'admission_form'];
 /** Short forms where a message is optional (an automatic summary is stored instead). */
-const MESSAGE_OPTIONAL_SOURCES = ['callback', 'popup', 'course_page', 'home_cta'];
+const MESSAGE_OPTIONAL_SOURCES = ['callback', 'popup', 'course_page', 'home_cta', 'admission_form'];
+/** The /admission page: one admission form for every course (no course choice). */
+const ADMISSION_GENDERS = ['male' => 'Male', 'female' => 'Female', 'other' => 'Other'];
+const ADMISSION_BATCHES = ['morning' => 'Morning', 'afternoon' => 'Afternoon', 'evening' => 'Evening', 'any' => 'Any time'];
 const NEWSLETTER_SOURCES = ['footer', 'home', 'page', 'popup', 'blog', 'course_page', 'newsletter_block', 'other'];
 /** Education choices of the course admission form (js/components.jsx QUALIFICATIONS). */
 const ENQUIRY_QUALIFICATIONS = ['10th pass', '12th pass', 'Graduate', 'Post graduate', 'Pursuing graduation', 'Other'];
@@ -66,6 +69,12 @@ $data = validate_or_fail($input, [
     'consent' => 'bool',
     'popup_id' => 'int|min:1',
     'page_url' => 'string|max:500',
+    // Admission form (/admission) only
+    'guardian_name' => 'string|max:120',
+    'dob' => 'string|max:10',
+    'gender' => 'in:' . implode(',', array_keys(ADMISSION_GENDERS)),
+    'address' => 'string|max:300',
+    'batch' => 'in:' . implode(',', array_keys(ADMISSION_BATCHES)),
 ]);
 $fail = fn(array $fields) => api_error('Please correct the highlighted fields.', 422, 'validation_failed', $fields);
 
@@ -87,6 +96,55 @@ if ($data['popup_id']) {
 // A callback request needs only a name and phone; short popup / course forms get an automatic summary.
 if ($source === 'callback' && empty($data['phone'])) {
     $fail(['phone' => 'Phone number is required for a callback.']);
+}
+// Admission form: the student's details are stored as readable lines in the message (admin → Leads →
+// Admission Forms shows them as a table), so no extra columns are needed.
+$admission = null;
+if ($source === 'admission_form') {
+    $errors = [];
+    if (empty($data['phone'])) {
+        $errors['phone'] = 'Please enter your mobile number.';
+    }
+    if (empty($data['email'])) {
+        $errors['email'] = 'Please enter your email address.';
+    }
+    if (mb_strlen(trim((string) $data['guardian_name'])) < 2) {
+        $errors['guardian_name'] = "Please enter your father's / guardian's name.";
+    }
+    $dob = (string) $data['dob'];
+    $born = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $dob, $d) && checkdate((int) $d[2], (int) $d[3], (int) $d[1]) ? new DateTimeImmutable($dob) : null;
+    $age = $born ? $born->diff(new DateTimeImmutable('today'))->y : null;
+    if ($age === null || $born > new DateTimeImmutable('today')) {
+        $errors['dob'] = 'Please enter your date of birth.';
+    } elseif ($age < 12 || $age > 60) {
+        $errors['dob'] = 'Please check the date of birth.';
+    }
+    if (empty($data['gender'])) {
+        $errors['gender'] = 'Please choose your gender.';
+    }
+    if (empty($data['qualification'])) {
+        $errors['qualification'] = 'Please choose your qualification.';
+    }
+    if (mb_strlen(trim((string) $data['address'])) < 5) {
+        $errors['address'] = 'Please enter your address / area.';
+    }
+    if ($errors) {
+        $fail($errors);
+    }
+    // One line per detail: line breaks inside a field are flattened so admin shows exactly these labels.
+    $admission = [
+        "Father's / Guardian's name" => trim((string) preg_replace('/\s+/', ' ', (string) $data['guardian_name'])),
+        'Date of birth' => $born->format('j M Y') . " (age {$age})",
+        'Gender' => ADMISSION_GENDERS[$data['gender']],
+        'Qualification' => $data['qualification'],
+        'Address' => trim((string) preg_replace('/\s+/', ' ', (string) $data['address'])),
+        'Preferred batch' => $data['batch'] ? ADMISSION_BATCHES[$data['batch']] : 'Not chosen',
+    ];
+    $note = trim((string) $data['message']);
+    $data['message'] = implode("\n", array_map(fn($k, $v) => "{$k}: {$v}", array_keys($admission), $admission))
+        . ($note !== '' ? "\nMessage: " . $note : '');
+    $data['subject'] = 'Admission form';
+    $course = null; // one form for every course
 }
 if (in_array($source, MESSAGE_OPTIONAL_SOURCES, true)) {
     if (trim((string) $data['message']) === '') {
@@ -155,8 +213,10 @@ if (setting('enquiry_autoreply', '1') === '1' && !empty($data['email'])) {
 }
 // Staff alert (an empty enquiry_notify_email falls back to the contact email in notify_staff_email)
 $sourceLabel = ['contact_form' => 'Contact form', 'callback' => 'Callback request', 'popup' => 'Website popup', 'course_page' => 'Course page',
-    'newsletter_block' => 'Newsletter block', 'chatbot' => 'Chatbot', 'home_cta' => 'Homepage CTA', 'hero_card' => 'Hero card', 'careers' => 'Careers', 'other' => 'Website'][$source] ?? $source;
-notify_staff_email(setting('enquiry_notify_email'), 'New enquiry from ' . $data['name'], implode("\n", array_filter([
+    'newsletter_block' => 'Newsletter block', 'chatbot' => 'Chatbot', 'home_cta' => 'Homepage CTA', 'hero_card' => 'Hero card', 'careers' => 'Careers',
+    'admission_form' => 'Admission form', 'other' => 'Website'][$source] ?? $source;
+$reference = $admission ? 'ADM-' . str_pad((string) $enquiryId, 5, '0', STR_PAD_LEFT) : null;
+notify_staff_email(setting('enquiry_notify_email'), ($admission ? 'New admission form (' . $reference . ') from ' : 'New enquiry from ') . $data['name'], implode("\n", array_filter([
     trim(($data['phone'] ?? '') . ' ' . ($data['email'] ?? '')),
     $data['whatsapp'] && $data['whatsapp'] !== $data['phone'] ? 'WhatsApp: ' . $data['whatsapp'] : null,
     $data['qualification'] ? 'Qualification: ' . $data['qualification'] : null,
@@ -170,8 +230,9 @@ notify_staff_email(setting('enquiry_notify_email'), 'New enquiry from ' . $data[
 
 api_ok([
     'received' => true,
-    'message' => $popup && $popup['success_message'] ? $popup['success_message'] : 'Thank you! Our team will get back to you shortly.',
-], 201);
+    'message' => $popup && $popup['success_message'] ? $popup['success_message']
+        : ($admission ? 'Your admission form has been received. Our admission team will call you shortly.' : 'Thank you! Our team will get back to you shortly.'),
+] + ($reference ? ['reference' => $reference] : []), 201);
 
 /** Keep only a path on this website ("/courses/x?ref=…"); absolute links to this site are made relative. */
 function clean_page_url(?string $url): ?string

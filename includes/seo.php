@@ -27,7 +27,7 @@ const SEO_PRIVATE_RE = '#^/(dashboard|learn|checkout|payment|enrolled|login|regi
 
 /** Every route of the React app (js/App.jsx). Anything else gets a real 404 status. */
 const SEO_ROUTES_RE = '#^/(|courses(/[a-z0-9-]+)?|categories(/[a-z0-9-]+)?|mock-tests(/[a-z0-9-]+(/(attempt|result)/\d+)?)?|live-classes|resources(/[a-z0-9-]+)?'
-    . '|blog(/[a-z0-9-]+)?|about|contact|privacy-policy|terms|refund-policy|cancellation-policy|delivery-policy|disclaimer|cookie-policy'
+    . '|blog(/[a-z0-9-]+)?|about|contact|admission|privacy-policy|terms|refund-policy|cancellation-policy|delivery-policy|disclaimer|cookie-policy'
     . '|jobs(/[a-z0-9-]+)?|careers(/[a-z0-9-]+)?|faq|gallery(/[a-z0-9-]+)?|p/[a-z0-9-]+|login|register|forgot-password|reset-password|verify-email'
     . '|dashboard(/(courses|tests|live-classes|resources|purchases|notifications|profile|certificates|wishlist|settings|support|refer|doubts(/\d+)?))?'
     . '|learn/[a-z0-9-]+(/\d+)?|checkout/[a-z0-9-]+|payment/result|enrolled/[a-z0-9-]+)$#';
@@ -39,7 +39,7 @@ const SEO_POLICY_PAGES = [
 ];
 
 /** Static public pages in the order the sitemap and the health dashboard list them. */
-const SEO_STATIC_PATHS = ['/', '/courses', '/categories', '/about', '/contact', '/mock-tests', '/live-classes', '/resources', '/blog', '/jobs',
+const SEO_STATIC_PATHS = ['/', '/courses', '/categories', '/about', '/contact', '/admission', '/mock-tests', '/live-classes', '/resources', '/blog', '/jobs',
     '/careers', '/faq', '/gallery', '/privacy-policy', '/terms', '/refund-policy', '/cancellation-policy', '/delivery-policy', '/disclaimer', '/cookie-policy'];
 
 // ------------------------------------------------------------------
@@ -444,6 +444,9 @@ function seo_static_defaults(string $path): ?array
         '/contact' => ['title' => "Contact {$n} - Coaching Institute in " . ($s['area'] ? explode(',', $s['area'])[0] : 'Delhi'),
             'description' => seo_text("Visit {$n}" . ($s['address'] ? ", {$s['address']}" : '') . ($s['phone'] ? ", or call / WhatsApp {$s['phone']}" : '') . ' for admission, batch timings and fees.'),
             'h1' => 'Contact ' . $n],
+        '/admission' => ['title' => "Online Admission Form | {$n}",
+            'description' => seo_text("Apply online for classroom coaching at {$n}, {$area}: SSC, Railway, Banking, Delhi Police and State exams. Our team will call you back."),
+            'h1' => 'Admission form'],
         '/mock-tests' => ['title' => "Mock Tests & Practice Quizzes | {$n}",
             'description' => "Timed online mock tests and practice quizzes for government job exams, with instant scores, from {$n}, {$area}.", 'h1' => 'Mock tests'],
         '/live-classes' => ['title' => "Live Classes | {$n}", 'description' => "Upcoming live classes and doubt sessions from {$n}.", 'h1' => 'Live classes'],

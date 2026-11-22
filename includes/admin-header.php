@@ -282,9 +282,10 @@ function csv_download(string $filename, array $header, array $rows): never
     header('Cache-Control: no-store');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, $header, ',', '"', '\\');
+    // Empty escape character: quotes are always doubled (RFC 4180), so a \" inside a cell cannot end the cell early
+    fputcsv($out, $header, ',', '"', '');
     foreach ($rows as $r) {
-        fputcsv($out, array_map(fn($v) => is_string($v) && preg_match('/^[=+\-@\t\r]/', $v) ? "'" . $v : $v, array_values($r)), ',', '"', '\\');
+        fputcsv($out, array_map(fn($v) => is_string($v) && preg_match('/^[=+\-@\t\r]/', $v) ? "'" . $v : $v, array_values($r)), ',', '"', '');
     }
     fclose($out);
     exit;
